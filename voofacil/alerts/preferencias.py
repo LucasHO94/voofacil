@@ -45,6 +45,8 @@ def dentro_do_limite(watch: Watch, quote: PriceQuote) -> bool:
     limite = watch.preco_limite
     if limite is None or not limite.is_finite() or limite <= 0 or quote.moeda != watch.moeda:
         return False
+    if watch.preferencia_voo_json and not quote.trechos:
+        return False
     if watch.total_passageiros == 1:
         return quote.preco <= limite
     return (

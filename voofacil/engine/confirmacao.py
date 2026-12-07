@@ -39,7 +39,9 @@ from voofacil.alerts.preferencias import dentro_do_limite
 from voofacil.engine.baseline import baseline_comparavel
 from voofacil.engine.detector import gatilho_para_preco
 from voofacil.engine.filtros import atende_criterios, atende_criterios_descoberta
-from voofacil.engine.orcamento import ha_orcamento_serpapi, registrar_chamada_serpapi
+from voofacil.engine.orcamento import (
+    ha_orcamento_serpapi, registrar_chamada_serpapi, travar_cota_serpapi,
+)
 from voofacil.models import PriceSnapshot, Watch
 from voofacil.providers.serpapi_google import SerpApiProvider
 from voofacil.schemas import Candidato, PriceQuote
@@ -105,13 +107,14 @@ def confirmar_candidatos(
     confirmados = []
     for cand in candidatos:
         watch = session.get(Watch, cand.watch_id)
-        if watch is not None and watch.total_passageiros > 1:
-            if dentro_do_limite(watch, cand.quote) and cand.quote.fonte == "SERPAPI":
+        if watch is not None and (watch.total_passageiros > 1 or watch.preferencias_voo):
+            if dentro_do_limite(watch, cand.quote) and cand.quote.fonte == "SERPAPI" and cand.quote.trechos:
                 confirmados.append(cand.model_copy(update={"confirmado_ao_vivo": True}))
             continue
         if not provider.configurado:
             confirmados.append(cand)
             continue
+        travar_cota_serpapi(session)
         if not ha_orcamento_serpapi(session):
             log.warning("Orçamento SerpApi esgotado (mensal ou diário) — candidato %s segue sem confirmação",
                         cand.snapshot_id)

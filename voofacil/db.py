@@ -6,7 +6,7 @@ Dois modos, escolhidos pela DATABASE_URL:
   e o painel (Streamlit Cloud). O Neon faz scale-to-zero e acorda na conexão,
   então usamos pool_pre_ping + connect_timeout para tolerar o cold start.
 """
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 from voofacil.config import settings
@@ -30,35 +30,30 @@ else:
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
+VERSAO_SCHEMA = 1
+
+
 def init_db() -> None:
-    """Cria as tabelas se não existirem (projeto pequeno: sem Alembic por ora)."""
-    from voofacil import models  # noqa: F401 — registra os mapeamentos
+    """Aplica DDL aditivo e registra a revisão na mesma transação."""
+    from voofacil.models import Base
 
-    models.Base.metadata.create_all(engine)
-    _migrar_colunas_novas()
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(635941024)"))
+        conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS voofacil_schema_version (versao INTEGER PRIMARY KEY)"
+        ))
+        versao = conn.scalar(text("SELECT max(versao) FROM voofacil_schema_version")) or 0
+        if versao >= VERSAO_SCHEMA:
+            return
+        Base.metadata.create_all(conn)
+        _migrar_colunas_novas(conn)
+        conn.execute(text("INSERT INTO voofacil_schema_version (versao) VALUES (:versao)"),
+                     {"versao": VERSAO_SCHEMA})
 
 
-def _migrar_colunas_novas() -> None:
-    """Micro-migração: adiciona colunas novas em tabelas JÁ EXISTENTES.
-
-    `create_all` só cria tabelas que faltam — ele NÃO altera tabela existente.
-    Sem isto, todo banco antigo (dev em SQLite e, principalmente, o Postgres/
-    Neon de produção, que já tem `horario_agendado` sem `ultima_execucao`)
-    quebraria com "column ... does not exist" no primeiro SELECT do ORM.
-    Para um projeto pessoal isto substitui o Alembic — basta acrescentar aqui
-    cada coluna nova de versões futuras.
-
-    Roda nos DOIS dialetos: a descoberta das colunas existentes usa
-    `sqlalchemy.inspect(engine).get_columns(...)`, que é portável, em vez do
-    `PRAGMA table_info` (só SQLite) usado antes. A única diferença por dialeto
-    é a grafia do tipo timestamp com fuso: Postgres quer
-    "TIMESTAMP WITH TIME ZONE", SQLite guarda tudo como texto/"TIMESTAMP".
-    """
-    from sqlalchemy import inspect, text
-
-    e_sqlite = engine.dialect.name == "sqlite"
-    timestamp_tz = "TIMESTAMP" if e_sqlite else "TIMESTAMP WITH TIME ZONE"
-
+def _migrar_colunas_novas(conn) -> None:
+    timestamp_tz = "TIMESTAMP" if conn.dialect.name == "sqlite" else "TIMESTAMP WITH TIME ZONE"
     colunas_novas = {
         "watch": [
             ("arrival_area_id", "VARCHAR(40)"),
@@ -80,11 +75,17 @@ def _migrar_colunas_novas() -> None:
             ("bebes_colo", "INTEGER"),
             ("canal_alerta", "VARCHAR(10)"),
             ("destinatario_alerta", "VARCHAR(254)"),
+            ("preferencia_voo_json", "TEXT"),
+            ("horarios_proprios", "VARCHAR(80)"),
+            ("ultima_consulta", timestamp_tz),
+            ("ultima_consulta_status", "VARCHAR(24)"),
         ],
         "price_snapshot": [
             ("preco_total", "NUMERIC(12,2)"),
             ("composicao_cotada", "VARCHAR(24)"),
             ("origem_volta_iata", "VARCHAR(3)"),
+            ("trechos_json", "TEXT"),
+            ("categoria", "VARCHAR(12)"),
         ],
         "alerta": [("preco_total", "NUMERIC(12,2)")],
         "horario_agendado": [
@@ -93,24 +94,9 @@ def _migrar_colunas_novas() -> None:
         ],
     }
 
-    # A checagem abaixo é check-then-act: entre ler as colunas e emitir o ALTER
-    # existe uma janela. Ela importa de verdade uma única vez na vida do banco —
-    # no deploy que introduz a coluna, quando worker (GitHub Actions) e painel
-    # (Streamlit Cloud) reiniciam juntos e podem chamar init_db() ao mesmo tempo
-    # contra o mesmo Neon: os dois veem a coluna faltando e os dois tentam criar,
-    # e o perdedor da corrida morre com DuplicateColumn. Por isso o Postgres
-    # ganha "IF NOT EXISTS" (o SQLite não suporta a cláusula, mas lá não há
-    # concorrência entre processos que justifique).
-    se_nao_existir = "" if e_sqlite else "IF NOT EXISTS "
-
-    inspetor = inspect(engine)
-    with engine.begin() as conn:
-        for tabela, colunas in colunas_novas.items():
-            if not inspetor.has_table(tabela):
-                continue  # banco novo em que create_all ainda não passou por aqui
-            existentes = {c["name"] for c in inspetor.get_columns(tabela)}
-            for nome, tipo in colunas:
-                if nome not in existentes:
-                    conn.execute(text(
-                        f"ALTER TABLE {tabela} ADD COLUMN {se_nao_existir}{nome} {tipo}"
-                    ))
+    inspetor = inspect(conn)
+    for tabela, colunas in colunas_novas.items():
+        existentes = {coluna["name"] for coluna in inspetor.get_columns(tabela)}
+        for nome, tipo in colunas:
+            if nome not in existentes:
+                conn.execute(text(f"ALTER TABLE {tabela} ADD COLUMN {nome} {tipo}"))

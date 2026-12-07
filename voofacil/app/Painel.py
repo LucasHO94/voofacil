@@ -26,11 +26,9 @@ import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
-from voofacil.alerts.dispatcher import despachar  # noqa: E402
 from voofacil.alerts.mensagem import fmt_brl
 from voofacil.db import SessionLocal, init_db
 from voofacil.engine.baseline import baseline_rota
-from voofacil.engine.confirmacao import confirmar_candidatos
 from voofacil.engine.queries import (
     alertas_do_watch,
     alertas_recentes,
@@ -62,7 +60,8 @@ from voofacil.engine.agendamento import (  # noqa: E402
     listar_horarios,
 )
 from voofacil.providers.autocomplete import buscar_locais, rotulo_local
-from voofacil.worker import _providers_padrao, _silenciar_log_de_url, executar_varredura
+from voofacil.schemas import PreferenciasVoo
+from voofacil.worker import _silenciar_log_de_url, rodar_varredura
 from scripts.seed_watch import ARRIVAL_AREA_ID, REGIOES
 
 st.set_page_config(page_title="VooFácil", page_icon="✈️", layout="wide")
@@ -70,13 +69,14 @@ st.set_page_config(page_title="VooFácil", page_icon="✈️", layout="wide")
 # string — sem isto o httpx a imprimiria em texto claro no log do Streamlit
 # Cloud a cada varredura manual. Ver _silenciar_log_de_url.
 _silenciar_log_de_url()
-init_db()
 
 
-def _session():
-    if "db_session" not in st.session_state:
-        st.session_state.db_session = SessionLocal()
-    return st.session_state.db_session
+@st.cache_resource
+def _inicializar_banco():
+    init_db()
+
+
+_inicializar_banco()
 
 
 def _grafico_historico(session, watch) -> go.Figure:
@@ -539,6 +539,41 @@ def _campos_passageiros(prefixo, watch=None):
     return int(passageiros), int(criancas), int(bebes)
 
 
+def _campos_preferencias(prefixo, watch=None):
+    pref = (watch.preferencias_voo if watch else None) or PreferenciasVoo()
+    with st.expander("Voo preferido e horários de cotação"):
+        ida, volta = st.columns(2)
+        hora_ida = ida.text_input(
+            "Partida de ida (HH:MM)", value=pref.horario_ida.strftime("%H:%M") if pref.horario_ida else "",
+            key=f"{prefixo}_hora_ida",
+        )
+        hora_volta = volta.text_input(
+            "Partida de volta (HH:MM)", value=pref.horario_volta.strftime("%H:%M") if pref.horario_volta else "",
+            key=f"{prefixo}_hora_volta",
+        )
+        tolerancia = st.number_input(
+            "Tolerância de horário (minutos)", min_value=0, max_value=180,
+            value=pref.tolerancia_minutos, step=15, key=f"{prefixo}_tolerancia_voo",
+        )
+        direto = st.checkbox("Somente voos diretos", value=pref.somente_direto, key=f"{prefixo}_direto")
+        cia = st.text_input(
+            "Companhia (código IATA opcional)", value=pref.companhia or "",
+            placeholder="G3", max_chars=2, key=f"{prefixo}_cia",
+        )
+        horarios = st.text_input(
+            "Horários próprios das consultas (Brasília)", value=(watch.horarios_proprios or "") if watch else "",
+            placeholder="08:00,19:00", help="Use até dois horários. Em branco, usa o agendamento geral.",
+            key=f"{prefixo}_horarios",
+        )
+    return dict(
+        horario_ida=hora_ida.strip() or None,
+        horario_volta=hora_volta.strip() or None,
+        tolerancia_minutos=int(tolerancia),
+        somente_direto=direto,
+        companhia=cia.strip().upper() or None,
+    ), horarios
+
+
 def _form_editar_watch(session, w) -> None:
     """Formulário de edição de um watch, pré-preenchido com os valores atuais (D8).
 
@@ -648,6 +683,7 @@ def _form_editar_watch(session, w) -> None:
 
         canal_alerta, destinatario_alerta = _campos_alerta(f"edit_{w.id}", w)
         passageiros, criancas, bebes_colo = _campos_passageiros(f"edit_{w.id}", w)
+        prefs, horarios = _campos_preferencias(f"edit_{w.id}", w) if eh_rota else (None, None)
 
         bsalvar, bcancelar = st.columns(2)
         salvar = bsalvar.form_submit_button("Salvar alterações", type="primary")
@@ -666,6 +702,11 @@ def _form_editar_watch(session, w) -> None:
         preco_aproximado = Decimal(aprox_str) if aprox_str.strip() else None
     except InvalidOperation:
         st.error("Preço inválido — use números (ex.: 3500.00).")
+        return
+    try:
+        preferencias_voo = PreferenciasVoo.model_validate(prefs) if prefs else None
+    except ValueError:
+        st.error("Informe os horários em HH:MM e o código IATA da companhia.")
         return
     if not origem or len(origem) != 3:
         st.error("Informe a origem em código IATA (3 letras).")
@@ -740,6 +781,7 @@ def _form_editar_watch(session, w) -> None:
         mes_especifico=mes_especifico,
         passageiros=passageiros, criancas=criancas, bebes_colo=bebes_colo,
         canal_alerta=canal_alerta, destinatario_alerta=destinatario_alerta,
+        preferencias_voo=preferencias_voo, horarios_proprios=horarios,
     )
     if resultado is FALHA_ESCRITA:
         return
@@ -769,8 +811,8 @@ def aba_watches(session):
         destino_txt = w.destino_iata if w.tipo == "ROTA" else f"{len(w.destinos)} destino(s)"
         col1.markdown(f"**#{w.id} {w.nome}** — {w.origem_iata} → {destino_txt}"
                        + (" 🔴 inativo" if not w.ativo else ""))
-        limite_txt = fmt_brl(w.preco_limite) if w.preco_limite else "—"
-        col2.markdown(f"Limite: {limite_txt}")
+        limite_txt = fmt_brl(w.preco_limite * w.total_passageiros) if w.preco_limite else "—"
+        col2.markdown(f"Teto total: **{limite_txt}**")
         if col3.button("✏️", key=f"editar_{w.id}", help="Editar critérios"):
             st.session_state.watch_editando = w.id
             st.rerun()
@@ -780,8 +822,16 @@ def aba_watches(session):
                                   alternar_ativo, session, w.id) is not FALHA_ESCRITA:
                 st.rerun()
         if col5.button("🗑️", key=f"del_{w.id}", help="Excluir"):
-            if _escrita_protegida("excluir o monitoramento",
-                                  excluir_watch, session, w.id) is not FALHA_ESCRITA:
+            st.session_state.excluir_watch_id = w.id
+        if st.session_state.get("excluir_watch_id") == w.id:
+            st.warning("Excluir este monitoramento e seu histórico?")
+            confirmar, cancelar = st.columns(2)
+            if confirmar.button("Excluir histórico e monitoramento", key=f"confirma_del_{w.id}"):
+                if _escrita_protegida("excluir o monitoramento", excluir_watch, session, w.id) is not FALHA_ESCRITA:
+                    st.session_state.pop("excluir_watch_id", None)
+                    st.rerun()
+            if cancelar.button("Cancelar", key=f"cancela_del_{w.id}"):
+                st.session_state.pop("excluir_watch_id", None)
                 st.rerun()
 
         # SELO DE SAÚDE (D8): é o que denuncia sozinho coleta zerada/agendamento
@@ -792,8 +842,21 @@ def aba_watches(session):
         # GRAVADO ANTES desta correção continua no banco coletando zero: validar
         # só a entrada não conserta o #4 do usuário.
         motivo = motivo_inviavel(w)
-        if not w.ativo and not motivo:
-            st.caption("⏸️ pausado — não coleta enquanto estiver inativo")
+        status = w.ultima_consulta_status
+        if status == "ENCERRADO":
+            st.caption("Monitoramento encerrado na data da ida.")
+        elif not w.ativo and not motivo:
+            st.caption("Monitoramento pausado.")
+        elif status in ("SEM_CONFIGURACAO", "SEM_COTA", "SEM_OFERTA", "FALHA"):
+            rotulos = {
+                "SEM_CONFIGURACAO": "Fonte de cotações sem credenciais neste ambiente.",
+                "SEM_COTA": "Limite de consultas da fonte atingido.",
+                "SEM_OFERTA": "Nenhuma oferta correspondeu aos critérios na última consulta.",
+                "FALHA": "O provedor falhou na última consulta.",
+            }
+            st.info(rotulos[status])
+        elif not w.ultima_consulta and not motivo:
+            st.caption("Aguardando cotação nesta versão.")
         else:
             n_24h, n_7d = _contagem_snapshots_recentes(session, w.id)
             nivel, texto = _selo_saude(n_24h, n_7d, motivo)
@@ -805,6 +868,22 @@ def aba_watches(session):
                 st.warning(texto)
             else:
                 st.caption(texto)
+
+        if w.ultima_consulta:
+            consulta = w.ultima_consulta
+            if consulta.tzinfo is None:
+                consulta = consulta.replace(tzinfo=timezone.utc)
+            br = consulta.astimezone(timezone(timedelta(hours=-3)))
+            st.caption(f"Última consulta em {br:%d/%m às %H:%M} (Brasília)")
+        if w.horarios_proprios:
+            st.caption(f"Consultas às {w.horarios_proprios.replace(',', ' e ')} (Brasília)")
+        ultima = session.scalar(
+            select(PriceSnapshot).where(PriceSnapshot.watch_id == w.id)
+            .order_by(PriceSnapshot.coletado_em.desc()).limit(1)
+        )
+        if ultima and ultima.preco_total is not None:
+            selo = {"FAVORITO": " · favorito", "ALTERNATIVA": " · alternativa"}.get(ultima.categoria, "")
+            st.caption(f"Último total cotado: {fmt_brl(ultima.preco_total)}{selo}")
 
         # CRITÉRIOS (D8): cada critério configurável, com travessão quando vazio.
         with st.expander("Critérios deste monitoramento"):
@@ -936,6 +1015,7 @@ def aba_watches(session):
         )
         passageiros, criancas, bebes_colo = _campos_passageiros("novo")
         canal_alerta, destinatario_alerta = _campos_alerta("novo")
+        prefs, horarios = _campos_preferencias("novo") if tipo == "Rota específica" else (None, None)
 
         regiao = None
         multidestino_str = ""
@@ -944,7 +1024,7 @@ def aba_watches(session):
             st.caption(f"{len(REGIOES.get(regiao, []))} destinos na lista curada"
                        + (" · busca ampla via SerpApi Explore habilitada"
                           if regiao in ARRIVAL_AREA_ID else " · sem kgmid — só a lista curada"))
-        else:
+        elif tipo == "Multidestino personalizado":
             multidestino_str = st.text_area(
                 "Destinos (códigos IATA separados por vírgula)",
                 placeholder="LIS, MAD, CDG, FCO",
@@ -1051,6 +1131,11 @@ def aba_watches(session):
             except InvalidOperation:
                 st.error("Preço inválido — use números (ex.: 3500.00).")
                 return
+            try:
+                preferencias_voo = PreferenciasVoo.model_validate(prefs) if prefs else None
+            except ValueError:
+                st.error("Informe os horários em HH:MM e o código IATA da companhia.")
+                return
             if not origem or len(origem) != 3:
                 st.error("Informe a origem em código IATA (3 letras).")
                 return
@@ -1136,6 +1221,7 @@ def aba_watches(session):
                     "criar o monitoramento", criar_watch_rota, session, nome,
                     origem, destino_iata, ini_final, fim_final, limite,
                     origem_volta=origem_volta_iata,
+                    preferencias_voo=preferencias_voo, horarios_proprios=horarios,
                     **kwargs_avancados,
                 )
             elif tipo == "Região/país (busca ampla)":
@@ -1329,8 +1415,11 @@ def aba_agendamento(session):
 
 
 def main() -> None:
-    session = _session()
+    with SessionLocal() as session:
+        _renderizar(session)
 
+
+def _renderizar(session) -> None:
     if not st.session_state.get("horarios_padrao_garantidos"):
         garantir_horarios_padrao(session)
         st.session_state.horarios_padrao_garantidos = True
@@ -1338,17 +1427,16 @@ def main() -> None:
     st.title("✈️ VooFácil — monitor de passagens aéreas")
     if st.sidebar.button("🔎 Varrer agora", type="primary", width="stretch"):
         with st.spinner("Consultando preços..."):
-            resultado = executar_varredura(session, providers=_providers_padrao(session))
-            confirmados = confirmar_candidatos(session, resultado.candidatos)
-            enviados = despachar(session, confirmados)
-            session.commit()
-        st.sidebar.success(
-            f"{sum(resultado.snapshots_por_watch.values())} cotações · "
-            f"{len(enviados)} alerta(s) enviado(s)"
-        )
+            resultado = _escrita_protegida("consultar preços", rodar_varredura, session)
+        if resultado is not FALHA_ESCRITA:
+            varredura, enviados = resultado
+            st.sidebar.success(
+                f"{sum(varredura.snapshots_por_watch.values())} cotações · "
+                f"{enviados} alerta(s) enviado(s)"
+            )
 
     aba1, aba2, aba3, aba4 = st.tabs(
-        ["📋 Watches", "📈 Histórico", "🔔 Alertas", "⏰ Agendamento"]
+        ["📋 Monitoramentos", "📈 Histórico", "🔔 Alertas", "⏰ Agendamento"]
     )
     with aba1:
         aba_watches(session)

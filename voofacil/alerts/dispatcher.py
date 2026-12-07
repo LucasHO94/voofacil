@@ -62,6 +62,7 @@ def _ja_enviado(session, cand: Candidato, canal: str) -> bool:
             PriceSnapshot.data_volta == q.data_volta,
             PriceSnapshot.origem_volta_iata == q.origem_volta,
             PriceSnapshot.composicao_cotada == q.composicao_cotada,
+            PriceSnapshot.categoria == q.categoria,
             Alerta.preco_total <= q.preco_total if q.preco_total is not None
             else Alerta.preco <= q.preco,
         )

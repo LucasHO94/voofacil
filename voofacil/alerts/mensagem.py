@@ -47,6 +47,16 @@ def montar_mensagem(candidato: Candidato, watch: Watch) -> Mensagem:
         f"📅 {datas}",
         ROTULO_GATILHO.get(candidato.gatilho, candidato.gatilho),
     ]
+    if q.categoria == "FAVORITO":
+        linhas.append("Horários favoritos")
+    elif q.categoria == "ALTERNATIVA":
+        linhas.append("Alternativa dentro da janela de horários")
+    for rotulo, trecho in zip(("Ida", "Volta"), q.trechos):
+        numeros = f" · {escape(', '.join(trecho.numeros))}" if trecho.numeros else ""
+        linhas.append(
+            f"{rotulo}: {escape(trecho.origem)} {trecho.partida:%H:%M} → "
+            f"{escape(trecho.destino)} {trecho.chegada:%H:%M}{numeros}"
+        )
     pessoas = watch.total_passageiros
     if pessoas > 1 and q.preco_total is not None:
         media = q.preco_total / pessoas

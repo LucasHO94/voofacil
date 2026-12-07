@@ -209,6 +209,7 @@ class TravelpayoutsProvider:
 
     def __init__(self, token: str | None = None, client: httpx.Client | None = None):
         self.token = token if token is not None else settings.tp_token
+        self.ultimo_status = None
         self._client = client or httpx.Client(
             base_url=BASE_URL,
             timeout=httpx.Timeout(20.0),
@@ -395,6 +396,7 @@ class TravelpayoutsProvider:
         podendo disparar alerta com preço irreal. Esses watches ficam a cargo
         exclusivo da SerpApi (type=3 + multi_city_json).
         """
+        self.ultimo_status = None
         if watch.open_jaw:
             log.info(
                 "Watch %s (%s): open-jaw (volta de %s) — Travelpayouts não cota "
@@ -439,7 +441,11 @@ class TravelpayoutsProvider:
                 watch.id, watch.nome,
             )
 
+        if not self.token:
+            self.ultimo_status = "SEM_CONFIGURACAO"
+            return []
         quotes: list[PriceQuote] = []
+        consultas_ok = 0
         ida_ini, ida_fim = _janela_ida_efetiva(watch)
         consultas = self._consultas_do_watch(watch)
 
@@ -449,6 +455,7 @@ class TravelpayoutsProvider:
             for extra in consultas:
                 try:
                     lote = self.calendar(watch.origem_iata, destino, **extra)
+                    consultas_ok += 1
                 except (httpx.HTTPError, TravelpayoutsError) as exc:
                     log.warning("Falha calendar %s->%s %s: %s",
                                 watch.origem_iata, destino, extra or "(base)", exc)
@@ -474,4 +481,5 @@ class TravelpayoutsProvider:
                 watch.origem_iata, destino, len(consultas), brutos, sem_volta,
                 fora_da_janela, ida_ini, ida_fim, len(vistos),
             )
+        self.ultimo_status = ("COTADO" if quotes else "SEM_OFERTA") if consultas_ok else "FALHA"
         return quotes

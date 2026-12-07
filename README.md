@@ -184,6 +184,21 @@ use o ID numérico da conversa e inicie o chat com o bot. O servidor usa as
 credenciais já configuradas para o canal escolhido. Monitoramentos antigos
 podem continuar com os destinatários globais e podem ser alterados no painel.
 
+Em **Voo preferido e horários de cotação**, um monitoramento de rota pode
+restringir companhia, conexões e horário de partida. A tolerância de horário
+admite alternativas próximas, identificadas como tal na cotação. Os números
+e horários dos trechos são guardados com o preço.
+
+Uma rota pode informar até dois horários próprios no fuso de Brasília, por
+exemplo `08:00,19:00`. O worker recupera o horário mais recente no próximo
+disparo da infraestrutura. Cada rota com horários próprios pode usar até
+quatro buscas diárias e 150 no mês, sujeitas ao teto global da SerpApi.
+O acompanhamento termina na data da ida ou pode ser pausado no painel.
+
+O fluxo **Testes do VooFacil** verifica Python 3.12 e 3.14. Faça backup antes de
+executar a versão atual contra um banco existente. A migração aditiva registra
+a revisão em `voofacil_schema_version`.
+
 Para quatro viajantes com máximo de R$ 350, o alerta usa o total de até
 R$ 1.400, inclusive. Em rotas com mais de um passageiro, o total precisa vir
 de uma cotação com a composição cadastrada. A Travelpayouts pode contribuir

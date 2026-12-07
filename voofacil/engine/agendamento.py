@@ -49,10 +49,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from voofacil.config import settings
-from voofacil.models import HorarioAgendado
+from voofacil.models import ConfiguracaoAgendamento, HorarioAgendado, TipoHorario, Watch
 from voofacil.schedule_utils import parse_horarios
 
 # BRT = UTC-3 (Brasil não usa mais horário de verão desde 2019) — mesma
@@ -172,19 +172,41 @@ def _existe_algum(session, tipo: str) -> bool:
 
 
 def garantir_horarios_padrao(session) -> None:
-    """Semeia a tabela `horario_agendado` a partir do `.env` — mas só na
-    PRIMEIRA vez (tabela do tipo totalmente vazia, sem nenhuma linha, ativa
-    ou inativa). Se o usuário apagar tudo de propósito depois pelo painel,
-    a tabela fica vazia e permanece vazia — não há re-semeadura automática."""
-    from voofacil.models import TipoHorario
+    """Registra a configuração inicial mesmo que os horários sejam apagados depois."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(635941026)"))
+    configuracoes = (
+        (TipoHorario.VARREDURA.value, settings.scan_horarios),
+        (TipoHorario.EXPLORE.value, settings.explore_horario),
+    )
+    agora = datetime.now(timezone.utc)
+    for tipo, csv in configuracoes:
+        if session.get(ConfiguracaoAgendamento, tipo) is not None:
+            continue
+        if not _existe_algum(session, tipo):
+            for hora, minuto in parse_horarios(csv):
+                session.add(HorarioAgendado(
+                    tipo=tipo, hora=hora, minuto=minuto, ativo=True, ultima_execucao=agora,
+                ))
+        session.add(ConfiguracaoAgendamento(tipo=tipo))
+    session.commit()
 
-    if not _existe_algum(session, TipoHorario.VARREDURA.value):
-        for hora, minuto in parse_horarios(settings.scan_horarios):
-            criar_horario(session, TipoHorario.VARREDURA.value, hora, minuto)
 
-    if not _existe_algum(session, TipoHorario.EXPLORE.value):
-        hora, minuto = parse_horarios(settings.explore_horario)[0]
-        criar_horario(session, TipoHorario.EXPLORE.value, hora, minuto)
+def consulta_propria_devida(watch: Watch, agora: datetime) -> bool:
+    if not watch.horarios_proprios:
+        return False
+    if watch.ultima_consulta is None:
+        return True
+    ultima = _como_utc_aware(watch.ultima_consulta)
+    agora = _como_utc_aware(agora)
+    ocorrencia = max(
+        _ocorrencia_mais_recente_utc(hora, minuto, agora)
+        for hora, minuto in parse_horarios(watch.horarios_proprios)
+    )
+    return ocorrencia > ultima or (
+        watch.ultima_consulta_status == "FALHA"
+        and agora - ultima >= timedelta(minutes=45)
+    )
 
 
 def horarios_devidos(

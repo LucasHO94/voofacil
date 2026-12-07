@@ -49,6 +49,9 @@ class _SessaoFake:
     def get(self, modelo, ident):
         return self._por_id.get(ident)
 
+    def scalars(self, stmt):
+        return []
+
 
 def _instalar_fakes(monkeypatch, *, devidos: dict[str, list[_HorarioFake]],
                     ativos: dict[str, list[_HorarioFake]] | None = None,

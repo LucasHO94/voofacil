@@ -11,6 +11,8 @@ from sqlalchemy import delete as sa_delete, func, select
 from voofacil.alerts.preferencias import validar_destino, validar_passageiros
 from voofacil.engine.viabilidade import motivo_inviavel_criterios
 from voofacil.models import Alerta, PriceSnapshot, TipoData, TipoWatch, Watch, utcnow
+from voofacil.schemas import PreferenciasVoo
+from voofacil.schedule_utils import parse_horarios
 
 # Recorte padrão do histórico. Um watch de REGIÃO gera ~1.600 snapshots por
 # varredura (18 destinos x 3 meses x ~30 dias); em um mês são ~145.000 linhas.
@@ -83,6 +85,25 @@ def listar_watches(session) -> list[Watch]:
     return list(session.scalars(select(Watch).order_by(Watch.criado_em.desc())))
 
 
+def _horarios_proprios(valor: str | None) -> str | None:
+    if not valor or not valor.strip():
+        return None
+    horarios = parse_horarios(valor)
+    if len(horarios) > 2:
+        raise ValueError("Informe até dois horários próprios de cotação.")
+    return ",".join(f"{hora:02d}:{minuto:02d}" for hora, minuto in sorted(set(horarios)))
+
+
+def _validar_preferencia(preferencia: PreferenciasVoo | None, *, tipo: str, ida_volta: bool) -> str | None:
+    if preferencia is None or preferencia == PreferenciasVoo():
+        return None
+    if tipo != TipoWatch.ROTA.value:
+        raise ValueError("Use preferências de voo em um monitoramento de rota específica.")
+    if preferencia.horario_volta is not None and not ida_volta:
+        raise ValueError("Informe horário preferido de volta apenas para ida e volta.")
+    return preferencia.model_dump_json()
+
+
 def criar_watch_rota(
     session, nome: str, origem: str, destino: str,
     data_ini: date, data_fim: date, preco_limite: Decimal | None,
@@ -104,6 +125,8 @@ def criar_watch_rota(
     bebes_colo: int = 0,
     canal_alerta: str | None = None,
     destinatario_alerta: str | None = None,
+    preferencias_voo: PreferenciasVoo | None = None,
+    horarios_proprios: str | None = None,
 ) -> Watch:
     """Cria um watch de rota específica.
 
@@ -150,6 +173,8 @@ def criar_watch_rota(
         bebes_colo=bebes_colo,
         canal_alerta=canal_alerta,
         destinatario_alerta=destinatario_alerta,
+        preferencia_voo_json=_validar_preferencia(preferencias_voo, tipo=TipoWatch.ROTA.value, ida_volta=ida_volta),
+        horarios_proprios=_horarios_proprios(horarios_proprios),
         data_ini=data_ini,
         data_fim=data_fim,
         preco_limite=preco_limite,
@@ -292,6 +317,8 @@ def atualizar_watch(
     bebes_colo: int | object = MANTER,
     canal_alerta: str | None | object = MANTER,
     destinatario_alerta: str | None | object = MANTER,
+    preferencias_voo: PreferenciasVoo | None | object = MANTER,
+    horarios_proprios: str | None | object = MANTER,
     ativo: bool | object = MANTER,
 ) -> Watch | None:
     """Edita um watch existente — contraparte de `criar_watch_rota`/`criar_watch_regiao`.
@@ -378,6 +405,14 @@ def atualizar_watch(
     else:
         novo_tipo, novos_destinos = w.tipo, w.destinos
 
+    nova_preferencia = _validar_preferencia(
+        _resultante(preferencias_voo, w.preferencias_voo), tipo=novo_tipo,
+        ida_volta=_resultante(ida_volta, w.ida_volta),
+    )
+    novos_horarios = _horarios_proprios(_resultante(horarios_proprios, w.horarios_proprios))
+    if novos_horarios and novo_tipo != TipoWatch.ROTA.value:
+        raise ValueError("Use horários próprios em um monitoramento de rota específica.")
+
     _recusar_se_inviavel(
         data_ini=novo_ini, data_fim=novo_fim,
         tipo_data_ida=_resultante(tipo_data_ida, w.tipo_data_ida),
@@ -437,6 +472,8 @@ def atualizar_watch(
             ("bebes_colo", bebes_colo),
             ("canal_alerta", novo_canal),
             ("destinatario_alerta", novo_destino_alerta),
+            ("preferencia_voo_json", nova_preferencia),
+            ("horarios_proprios", novos_horarios),
             ("ativo", ativo),
         ):
             if valor is not MANTER:

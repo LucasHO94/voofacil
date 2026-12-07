@@ -23,6 +23,7 @@ Cooldown de `settings.cooldown_horas` impede re-alertar a mesma viagem.
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from decimal import Decimal
 
@@ -44,6 +45,8 @@ def _quote_de_snapshot(snap: PriceSnapshot) -> PriceQuote:
         preco_total=snap.preco_total,
         composicao_cotada=snap.composicao_cotada,
         origem_volta=snap.origem_volta_iata,
+        trechos=json.loads(snap.trechos_json) if snap.trechos_json else [],
+        categoria=snap.categoria,
         moeda=snap.moeda,
         cia=snap.cia,
         escalas=snap.escalas,
@@ -85,6 +88,8 @@ def em_cooldown(session, watch_id: int, snap: PriceSnapshot) -> bool:
             PriceSnapshot.destino == snap.destino,
             PriceSnapshot.data_ida == snap.data_ida,
             PriceSnapshot.data_volta == snap.data_volta,
+            PriceSnapshot.categoria == snap.categoria,
+            PriceSnapshot.composicao_cotada == snap.composicao_cotada,
             Alerta.enviado_em >= desde,
             # preço novo NÃO é menor que o já alertado (nem pelo valor enviado,
             # nem pelo snapshot que o originou)
