@@ -37,6 +37,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from voofacil.alerts.preferencias import codigo_composicao
 from voofacil.config import settings
 from voofacil.engine.orcamento import ha_orcamento_serpapi, registrar_chamada_serpapi
 # A janela aceita pela engine, o recorte por mês e o veredito de viabilidade
@@ -279,8 +280,14 @@ class SerpApiProvider:
         if not self.api_key:
             raise SerpApiError("SERPAPI_KEY ausente — configure no .env")
         # URL absoluta: ignora qualquer base_url do client (evita ambiguidade de barra final)
-        resp = self._client.get(BASE_URL, params={**params, "api_key": self.api_key})
-        resp.raise_for_status()
+        try:
+            resp = self._client.get(BASE_URL, params={**params, "api_key": self.api_key})
+        except httpx.RequestError as exc:
+            raise SerpApiError(f"Conexão com a SerpApi falhou ({type(exc).__name__})") from None
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError:
+            raise SerpApiError(f"SerpApi respondeu HTTP {resp.status_code}") from None
         if ao_cobrar is not None:
             ao_cobrar()
         corpo = resp.json()
@@ -297,6 +304,8 @@ class SerpApiProvider:
         ao_cobrar: Callable[[], None] | None = None,
         *,
         origem_volta: str | None = None,
+        composicao: tuple[int, int, int] | None = None,
+        pode_cotar_volta: Callable[[], bool] | None = None,
     ) -> PriceQuote | None:
         """Confirma o preço AO VIVO de um itinerário específico (engine=google_flights).
 
@@ -343,6 +352,17 @@ class SerpApiProvider:
             if data_volta:
                 params["return_date"] = data_volta.isoformat()
 
+        if composicao is not None:
+            adultos, criancas, bebes = composicao
+            params.update(
+                adults=adultos, children=criancas, infants_on_lap=bebes,
+                travel_class=1, no_cache="true",
+            )
+            return self._cotar_grupo(
+                params, origem, destino, data_ida, data_volta, origem_volta,
+                composicao, ao_cobrar, pode_cotar_volta,
+            )
+
         corpo = self._get(params, ao_cobrar)
         brutos = corpo.get("best_flights") or corpo.get("other_flights") or []
         # Filtra ANTES do min(): um voo com "price": null fazia o min() comparar
@@ -373,6 +393,71 @@ class SerpApiProvider:
             fonte=self.nome,
             deep_link=deep_link,
         )
+
+    def _cotar_grupo(
+        self,
+        params: dict,
+        origem: str,
+        destino: str,
+        data_ida: date,
+        data_volta: date | None,
+        origem_volta: str | None,
+        composicao: tuple[int, int, int],
+        ao_cobrar: Callable[[], None] | None,
+        pode_cotar_volta: Callable[[], bool] | None,
+    ) -> PriceQuote | None:
+        resposta = self._get(params, ao_cobrar)
+        ida = self._melhor_trecho(resposta, origem, destino, data_ida, exige_token=data_volta is not None)
+        if ida is None:
+            return None
+        voo_ida, total = ida
+        escalas = _escalas_do_voo(voo_ida, multi_city=False)
+        if data_volta is not None:
+            if pode_cotar_volta is not None and not pode_cotar_volta():
+                return None
+            resposta = self._get({**params, "departure_token": voo_ida["departure_token"]}, ao_cobrar)
+            volta = self._melhor_trecho(resposta, origem_volta or destino, origem, data_volta)
+            if volta is None:
+                return None
+            voo_volta, total = volta
+            escalas = max(escalas, _escalas_do_voo(voo_volta, multi_city=False))
+        return PriceQuote(
+            origem=origem,
+            destino=destino,
+            data_ida=data_ida,
+            data_volta=data_volta,
+            origem_volta=origem_volta,
+            preco=total / sum(composicao),
+            preco_total=total,
+            composicao_cotada=codigo_composicao(composicao),
+            moeda=settings.moeda_padrao,
+            cia=voo_ida["flights"][0].get("airline"),
+            escalas=escalas,
+            fonte=self.nome,
+            deep_link=resposta.get("search_metadata", {}).get("google_flights_url"),
+        )
+
+    @staticmethod
+    def _melhor_trecho(
+        resposta: dict, origem: str, destino: str, dia: date, *, exige_token: bool = False,
+    ) -> tuple[dict, Decimal] | None:
+        voos = []
+        aeroportos_origem = _ids_busca(origem).split(",")
+        aeroportos_destino = _ids_busca(destino).split(",")
+        for voo in (resposta.get("best_flights") or []) + (resposta.get("other_flights") or []):
+            preco = _preco_numerico(voo.get("price"))
+            pernas = voo.get("flights") or []
+            if preco is None or not pernas or (exige_token and not voo.get("departure_token")):
+                continue
+            partida = pernas[0].get("departure_airport") or {}
+            chegada = pernas[-1].get("arrival_airport") or {}
+            if (
+                partida.get("id") in aeroportos_origem
+                and chegada.get("id") in aeroportos_destino
+                and str(partida.get("time", ""))[:10] == dia.isoformat()
+            ):
+                voos.append((voo, preco))
+        return min(voos, key=lambda item: item[1], default=None)
 
     def explorar_regiao(
         self, origem: str, arrival_area_id: str, mes: int,
@@ -505,10 +590,17 @@ class SerpApiProvider:
                 # A contabilização vai por callback (disparado no HTTP 200, antes
                 # do parsing): se o corpo vier com erro ou o parsing falhar, a
                 # chamada já foi cobrada pela SerpApi e precisa constar no contador.
+                grupo = {}
+                if watch.total_passageiros > 1:
+                    grupo = {
+                        "composicao": watch.composicao,
+                        "pode_cotar_volta": lambda: ha_orcamento_serpapi(session),
+                    }
                 quote = self.confirmar_google_flights(
                     watch.origem_iata, watch.destino_iata, data_ida, data_volta,
                     ao_cobrar=lambda: registrar_chamada_serpapi(session),
                     origem_volta=watch.origem_volta_iata if watch.open_jaw else None,
+                    **grupo,
                 )
             except Exception:  # noqa: BLE001 — 1 falha no sweep multi-fonte não derruba a varredura
                 log.exception("Falha no sweep SerpApi (varredura regular) do watch %s", watch.id)

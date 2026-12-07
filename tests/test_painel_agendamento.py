@@ -263,6 +263,7 @@ def _criterios_watch():
         "fmt_brl": fmt_brl,
         "MESES_PT": _constante("MESES_PT"),
         "_ROTULO_TIPO_DATA_CURTO": _constante("_ROTULO_TIPO_DATA_CURTO"),
+        "_ROTULOS_ALERTA": _constante("_ROTULOS_ALERTA"),
         "_fmt_data": _carregar_funcao_isolada("_fmt_data"),
         "noites_implicitas_do_watch": noites_implicitas_do_watch,
     })
@@ -276,7 +277,7 @@ def _watch_falso(**kw):
         duracao_min=None, duracao_max=None, mes_especifico=None,
         preco_limite=Decimal("3500"), preco_minimo=None,
         preco_aproximado=Decimal("3000"), flexibilidade_dias=None,
-        destino_iata="NAP", origem_volta_iata=None, passageiros=1,
+        destino_iata="NAP", origem_volta_iata=None, passageiros=1, canal_alerta=None,
     )
     base.update(kw)
     # `open_jaw` e `total_passageiros` são properties do ORM que o
@@ -293,7 +294,7 @@ def _watch_falso(**kw):
 def test_criterios_watch_mostra_tudo_com_travessao_quando_vazio():
     itens = dict(_criterios_watch()(_watch_falso()))
     assert itens["Preço-alvo (aproximado)"] == "R$ 3.000,00"
-    assert itens["Preço máximo (limite)"] == "R$ 3.500,00"
+    assert itens["Máximo por viajante"] == "R$ 3.500,00"
     assert itens["Preço mínimo (piso)"] == "—"        # não definido => travessão
     assert itens["Duração da estadia"] == "—"
     assert itens["Mês específico"] == "—"

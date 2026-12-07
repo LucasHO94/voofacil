@@ -26,7 +26,7 @@ import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
-from voofacil.alerts.dispatcher import canais_padrao, despachar  # noqa: E402
+from voofacil.alerts.dispatcher import despachar  # noqa: E402
 from voofacil.alerts.mensagem import fmt_brl
 from voofacil.db import SessionLocal, init_db
 from voofacil.engine.baseline import baseline_rota
@@ -349,8 +349,11 @@ def _criterios_watch(watch) -> list[tuple[str, str]]:
     itens.extend([
         ("Mês específico", mes),
         ("Passageiros",
-         f"{pessoas} (preços cotados por pessoa)" if pessoas > 1 else "1"),
-        ("Preço máximo (limite)", fmt_brl(watch.preco_limite) if watch.preco_limite else "—"),
+         f"{pessoas} · {watch.composicao[0]} adultos, {watch.composicao[1]} crianças "
+         f"e {watch.composicao[2]} bebês de colo" if pessoas > 1 else "1"),
+        ("Máximo por viajante", fmt_brl(watch.preco_limite) if watch.preco_limite else "—"),
+        ("Teto do grupo", fmt_brl(watch.preco_limite * pessoas) if watch.preco_limite else "—"),
+        ("Canal de alerta", _ROTULOS_ALERTA.get(watch.canal_alerta, "—")),
         ("Preço mínimo (piso)", fmt_brl(watch.preco_minimo) if watch.preco_minimo else "—"),
         ("Preço-alvo (aproximado)",
          fmt_brl(watch.preco_aproximado) if watch.preco_aproximado else "—"),
@@ -488,6 +491,54 @@ def _contagem_snapshots_recentes(session, watch_id: int) -> tuple[int, int]:
     return _contar(agora - timedelta(hours=24)), _contar(agora - timedelta(days=7))
 
 
+_ROTULOS_ALERTA = {
+    "EMAIL": "E-mail",
+    "TELEGRAM": "Telegram",
+    "NENHUM": "Sem alertas",
+    None: "Usar canais já configurados",
+}
+
+
+def _campos_alerta(prefixo, watch=None):
+    opcoes = ["EMAIL", "TELEGRAM", "NENHUM"]
+    atual = "NENHUM" if watch is None else watch.canal_alerta
+    if atual is None:
+        opcoes.append(None)
+    c1, c2 = st.columns([1, 2])
+    canal = c1.selectbox(
+        "Canal de alerta", opcoes, index=opcoes.index(atual),
+        format_func=_ROTULOS_ALERTA.get, key=f"{prefixo}_canal_alerta",
+    )
+    destinatario = c2.text_input(
+        "E-mail ou ID do chat do Telegram",
+        value=(watch.destinatario_alerta or "") if watch else "",
+        type="password",
+        help="Informe o endereço do e-mail ou o ID numérico do chat com o bot. "
+             "Para receber pelo Telegram, abra a conversa com o bot e toque em Iniciar.",
+        key=f"{prefixo}_destinatario_alerta",
+    )
+    return canal, destinatario if canal in ("EMAIL", "TELEGRAM") else None
+
+
+def _campos_passageiros(prefixo, watch=None):
+    total = watch.total_passageiros if watch else 1
+    c1, c2, c3 = st.columns(3)
+    passageiros = c1.number_input(
+        "Total de viajantes", min_value=1, max_value=max(9, total), value=total,
+        help="Inclua crianças e bebês. O teto por viajante é aplicado à média do grupo.",
+        key=f"{prefixo}_passageiros",
+    )
+    criancas = c2.number_input(
+        "Crianças com assento", min_value=0, max_value=8,
+        value=(watch.criancas or 0) if watch else 0, key=f"{prefixo}_criancas",
+    )
+    bebes = c3.number_input(
+        "Bebês de colo", min_value=0, max_value=4,
+        value=(watch.bebes_colo or 0) if watch else 0, key=f"{prefixo}_bebes",
+    )
+    return int(passageiros), int(criancas), int(bebes)
+
+
 def _form_editar_watch(session, w) -> None:
     """Formulário de edição de um watch, pré-preenchido com os valores atuais (D8).
 
@@ -583,7 +634,7 @@ def _form_editar_watch(session, w) -> None:
 
         cp1, cp2, cp3 = st.columns(3)
         limite_str = cp1.text_input(
-            "Preço máximo (R$)", value=str(w.preco_limite) if w.preco_limite else "",
+            "Máximo por viajante (R$)", value=str(w.preco_limite) if w.preco_limite else "",
             key=f"edit_lim_{w.id}",
         )
         minimo_str = cp2.text_input(
@@ -594,6 +645,9 @@ def _form_editar_watch(session, w) -> None:
             "Preço-alvo aproximado (R$)",
             value=str(w.preco_aproximado) if w.preco_aproximado else "", key=f"edit_apx_{w.id}",
         )
+
+        canal_alerta, destinatario_alerta = _campos_alerta(f"edit_{w.id}", w)
+        passageiros, criancas, bebes_colo = _campos_passageiros(f"edit_{w.id}", w)
 
         bsalvar, bcancelar = st.columns(2)
         salvar = bsalvar.form_submit_button("Salvar alterações", type="primary")
@@ -607,7 +661,7 @@ def _form_editar_watch(session, w) -> None:
 
     # --- interpretação + validação (mesma disciplina da criação) ---
     try:
-        limite = Decimal(limite_str) if limite_str.strip() else None
+        limite = Decimal(limite_str.replace(",", ".")) if limite_str.strip() else None
         preco_minimo = Decimal(minimo_str) if minimo_str.strip() else None
         preco_aproximado = Decimal(aprox_str) if aprox_str.strip() else None
     except InvalidOperation:
@@ -684,6 +738,8 @@ def _form_editar_watch(session, w) -> None:
         flexibilidade_dias=flexibilidade_dias,
         data_volta_ini=volta_ini, data_volta_fim=volta_fim,
         mes_especifico=mes_especifico,
+        passageiros=passageiros, criancas=criancas, bebes_colo=bebes_colo,
+        canal_alerta=canal_alerta, destinatario_alerta=destinatario_alerta,
     )
     if resultado is FALHA_ESCRITA:
         return
@@ -874,16 +930,12 @@ def aba_watches(session):
         c1, c2 = st.columns(2)
         data_ini = c1.date_input("Embarque a partir de", value=date.today() + timedelta(days=30))
         data_fim = c2.date_input("Até", value=date.today() + timedelta(days=90))
-        cl1, cl2 = st.columns([2, 1])
-        limite_str = cl1.text_input(
-            "Preço máximo POR PESSOA em R$ (opcional)", placeholder="3500.00",
+        limite_str = st.text_input(
+            "Máximo por viajante (R$)", placeholder="350,00",
+            help="O aviso sai quando a média cotada for igual ou menor que este valor.",
         )
-        passageiros = cl2.number_input(
-            "Passageiros", min_value=1, max_value=9, value=1, step=1,
-            help="As cotações são sempre por 1 pessoa, e o limite acima é "
-                 "comparado com esse preço individual. O grupo serve para o "
-                 "painel e o alerta mostrarem o custo total da viagem.",
-        )
+        passageiros, criancas, bebes_colo = _campos_passageiros("novo")
+        canal_alerta, destinatario_alerta = _campos_alerta("novo")
 
         regiao = None
         multidestino_str = ""
@@ -993,7 +1045,7 @@ def aba_watches(session):
 
         if st.form_submit_button("Criar monitoramento", type="primary"):
             try:
-                limite = Decimal(limite_str) if limite_str.strip() else None
+                limite = Decimal(limite_str.replace(",", ".")) if limite_str.strip() else None
                 preco_minimo = Decimal(minimo_str) if minimo_str.strip() else None
                 preco_aproximado = Decimal(aprox_str) if aprox_str.strip() else None
             except InvalidOperation:
@@ -1066,7 +1118,8 @@ def aba_watches(session):
                 mes_especifico=mes_especifico,
                 preco_minimo=preco_minimo,
                 preco_aproximado=preco_aproximado,
-                passageiros=int(passageiros),
+                passageiros=passageiros, criancas=criancas, bebes_colo=bebes_colo,
+                canal_alerta=canal_alerta, destinatario_alerta=destinatario_alerta,
             )
             nome_comum = dict(
                 somente_ida=somente_ida,
@@ -1287,7 +1340,7 @@ def main() -> None:
         with st.spinner("Consultando preços..."):
             resultado = executar_varredura(session, providers=_providers_padrao(session))
             confirmados = confirmar_candidatos(session, resultado.candidatos)
-            enviados = despachar(session, confirmados, canais_padrao())
+            enviados = despachar(session, confirmados)
             session.commit()
         st.sidebar.success(
             f"{sum(resultado.snapshots_por_watch.values())} cotações · "

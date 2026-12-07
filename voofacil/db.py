@@ -76,7 +76,17 @@ def _migrar_colunas_novas() -> None:
             # e "1 passageiro" — ver Watch.total_passageiros.
             ("origem_volta_iata", "VARCHAR(3)"),
             ("passageiros", "INTEGER"),
+            ("criancas", "INTEGER"),
+            ("bebes_colo", "INTEGER"),
+            ("canal_alerta", "VARCHAR(10)"),
+            ("destinatario_alerta", "VARCHAR(254)"),
         ],
+        "price_snapshot": [
+            ("preco_total", "NUMERIC(12,2)"),
+            ("composicao_cotada", "VARCHAR(24)"),
+            ("origem_volta_iata", "VARCHAR(3)"),
+        ],
+        "alerta": [("preco_total", "NUMERIC(12,2)")],
         "horario_agendado": [
             # Modelo catch-up do agendamento (ver voofacil/engine/agendamento.py).
             ("ultima_execucao", timestamp_tz),

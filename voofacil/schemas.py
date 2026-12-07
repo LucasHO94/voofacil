@@ -19,6 +19,8 @@ class PriceQuote(BaseModel):
     # de toda cotação redonda comum. Ver Watch.origem_volta_iata.
     origem_volta: str | None = Field(default=None, min_length=3, max_length=3)
     preco: Decimal = Field(gt=0)
+    preco_total: Decimal | None = Field(default=None, gt=0)
+    composicao_cotada: str | None = None
     moeda: str = "BRL"
     cia: str | None = None
     escalas: int | None = None

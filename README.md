@@ -1,8 +1,8 @@
 # VooFácil — monitor de passagens aéreas
 
 Bot pessoal que monitora preços de passagens aéreas (rota específica ou
-origem → região/país inteiro), guarda o histórico e alerta por Telegram e
-e-mail quando o preço cai abaixo de um limite ou do menor valor já visto.
+origem → região/país inteiro), guarda o histórico e alerta por e-mail ou Telegram quando o preço cotado
+é igual ou menor que o máximo configurado.
 
 Projeto independente — não compartilha código, banco ou repositório com
 nenhum outro projeto do workspace.
@@ -176,8 +176,22 @@ a varredura de fato rodou. Consequências práticas:
   recuperação, nunca a corretude — não existe mais janela de tolerância a
   ajustar (a antiga `AGENDAMENTO_TOLERANCIA_MINUTOS` deixou de existir).
 
-## 4. Como funciona a detecção de "bom preço"
+## 4. Alertas de preço
 
+No cadastro ou na edição de um monitoramento, informe o máximo por viajante,
+selecione **E-mail** ou **Telegram** e indique o destinatário. Para o Telegram,
+use o ID numérico da conversa e inicie o chat com o bot. O servidor usa as
+credenciais já configuradas para o canal escolhido. Monitoramentos antigos
+podem continuar com os destinatários globais e podem ser alterados no painel.
+
+Para quatro viajantes com máximo de R$ 350, o alerta usa o total de até
+R$ 1.400, inclusive. Em rotas com mais de um passageiro, o total precisa vir
+de uma cotação com a composição cadastrada. A Travelpayouts pode contribuir
+com o histórico, mas a sua tarifa individual do cache não dispara alertas
+de grupo. Depois de uma entrega bem-sucedida, a mesma viagem só gera novo aviso
+no mesmo canal com uma oferta mais barata.
+
+O detector de oportunidades também mantém as regras de análise do histórico.
 Camadas avaliadas em ordem (a primeira que disparar vence):
 
 1. **ERROR_FARE** — preço ≤ 50% da média histórica (tarifa-erro, alerta imediato)

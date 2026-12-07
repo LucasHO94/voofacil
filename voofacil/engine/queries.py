@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from sqlalchemy import delete as sa_delete, func, select
 
+from voofacil.alerts.preferencias import validar_destino, validar_passageiros
 from voofacil.engine.viabilidade import motivo_inviavel_criterios
 from voofacil.models import Alerta, PriceSnapshot, TipoData, TipoWatch, Watch, utcnow
 
@@ -99,14 +100,17 @@ def criar_watch_rota(
     preco_aproximado: Decimal | None = None,
     origem_volta: str | None = None,
     passageiros: int = 1,
+    criancas: int = 0,
+    bebes_colo: int = 0,
+    canal_alerta: str | None = None,
+    destinatario_alerta: str | None = None,
 ) -> Watch:
     """Cria um watch de rota específica.
 
     `origem_volta` torna o itinerário OPEN-JAW (a volta parte de outra cidade
     que não o destino); passar a própria cidade de destino é o mesmo que
-    omitir. `passageiros` é o tamanho do grupo — não entra na busca, que é
-    sempre por 1 pessoa, e serve para exibir o custo total (ver
-    Watch.passageiros).
+    omitir. `passageiros` é o total do grupo. As quantidades de crianças e
+    bebês de colo definem a composição usada na cotação.
 
     Levanta ValueError (com a razão em português) quando os critérios se
     contradizem — ver `voofacil.engine.viabilidade`.
@@ -115,6 +119,8 @@ def criar_watch_rota(
         raise ValueError("origem_volta exige ida_volta=True — só-ida não tem trecho de retorno")
     if passageiros < 1:
         raise ValueError(f"passageiros deve ser >= 1 (recebido {passageiros!r})")
+    validar_passageiros(passageiros, criancas, bebes_colo)
+    destinatario_alerta = validar_destino(canal_alerta, destinatario_alerta, preco_limite)
     if not destino:
         raise ValueError("um watch de ROTA precisa de destino")
     _validar_dominio(tipo_data_ida, tipo_data_volta, mes_especifico)
@@ -140,6 +146,10 @@ def criar_watch_rota(
         destino_iata=destino.upper(),
         origem_volta_iata=origem_volta_iata,
         passageiros=passageiros,
+        criancas=criancas,
+        bebes_colo=bebes_colo,
+        canal_alerta=canal_alerta,
+        destinatario_alerta=destinatario_alerta,
         data_ini=data_ini,
         data_fim=data_fim,
         preco_limite=preco_limite,
@@ -177,6 +187,10 @@ def criar_watch_regiao(
     preco_minimo: Decimal | None = None,
     preco_aproximado: Decimal | None = None,
     passageiros: int = 1,
+    criancas: int = 0,
+    bebes_colo: int = 0,
+    canal_alerta: str | None = None,
+    destinatario_alerta: str | None = None,
 ) -> Watch:
     """Cria um watch de região (origem -> lista de destinos).
 
@@ -189,6 +203,8 @@ def criar_watch_regiao(
     """
     if passageiros < 1:
         raise ValueError(f"passageiros deve ser >= 1 (recebido {passageiros!r})")
+    validar_passageiros(passageiros, criancas, bebes_colo)
+    destinatario_alerta = validar_destino(canal_alerta, destinatario_alerta, preco_limite)
     if not destinos:
         raise ValueError("um watch de REGIÃO precisa de ao menos um destino")
     _validar_dominio(tipo_data_ida, tipo_data_volta, mes_especifico)
@@ -209,6 +225,10 @@ def criar_watch_regiao(
         origem_iata=origem.upper(),
         destino_iata=None,
         passageiros=passageiros,
+        criancas=criancas,
+        bebes_colo=bebes_colo,
+        canal_alerta=canal_alerta,
+        destinatario_alerta=destinatario_alerta,
         regiao_destinos=json.dumps([d.upper() for d in destinos]),
         arrival_area_id=arrival_area_id or None,
         data_ini=data_ini,
@@ -268,6 +288,10 @@ def atualizar_watch(
     preco_aproximado: Decimal | None | object = MANTER,
     origem_volta: str | None | object = MANTER,
     passageiros: int | object = MANTER,
+    criancas: int | object = MANTER,
+    bebes_colo: int | object = MANTER,
+    canal_alerta: str | None | object = MANTER,
+    destinatario_alerta: str | None | object = MANTER,
     ativo: bool | object = MANTER,
 ) -> Watch | None:
     """Edita um watch existente — contraparte de `criar_watch_rota`/`criar_watch_regiao`.
@@ -336,6 +360,17 @@ def atualizar_watch(
     def _resultante(valor, atual):
         return atual if valor is MANTER else valor
 
+    validar_passageiros(
+        _resultante(passageiros, w.total_passageiros),
+        _resultante(criancas, w.criancas or 0),
+        _resultante(bebes_colo, w.bebes_colo or 0),
+    )
+    novo_canal = _resultante(canal_alerta, w.canal_alerta)
+    novo_destino_alerta = validar_destino(
+        novo_canal, _resultante(destinatario_alerta, w.destinatario_alerta),
+        _resultante(preco_limite, w.preco_limite),
+    )
+
     if destino is not MANTER:
         novo_tipo, novos_destinos = TipoWatch.ROTA.value, [destino]
     elif destinos is not MANTER:
@@ -398,6 +433,10 @@ def atualizar_watch(
             ("preco_minimo", preco_minimo),
             ("preco_aproximado", preco_aproximado),
             ("passageiros", passageiros),
+            ("criancas", criancas),
+            ("bebes_colo", bebes_colo),
+            ("canal_alerta", novo_canal),
+            ("destinatario_alerta", novo_destino_alerta),
             ("ativo", ativo),
         ):
             if valor is not MANTER:

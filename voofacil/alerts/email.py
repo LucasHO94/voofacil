@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import smtplib
 from email.mime.text import MIMEText
+from html import escape
 
 from voofacil.alerts.mensagem import Mensagem
 from voofacil.config import settings
@@ -16,7 +17,7 @@ def _html_email(msg: Mensagem) -> str:
     botao = ""
     if msg.deep_link:
         botao = (
-            f'<p><a href="{msg.deep_link}" '
+            f'<p><a href="{escape(msg.deep_link, quote=True)}" '
             'style="background:#0a7cff;color:#fff;padding:10px 18px;'
             'border-radius:6px;text-decoration:none;display:inline-block">'
             "🛒 Ver oferta / comprar</a></p>"
@@ -60,5 +61,5 @@ class EmailChannel:
                 smtp.sendmail(self.user, [self.destinatario], mime.as_string())
             return True
         except (smtplib.SMTPException, OSError) as exc:
-            log.error("Falha ao enviar e-mail: %s", exc)
+            log.error("Falha ao enviar e-mail: %s", type(exc).__name__)
             return False

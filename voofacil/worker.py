@@ -49,7 +49,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from voofacil.alerts.dispatcher import canais_padrao, despachar
+from voofacil.alerts.dispatcher import despachar
 from voofacil.config import descricao_banco, settings
 from voofacil.db import SessionLocal, init_db
 from voofacil.engine.agendamento import (
@@ -187,7 +187,8 @@ def executar_varredura(session, providers: list[Provider]) -> ResultadoVarredura
         total = 0
         for provider in providers:
             try:
-                quotes = provider.sweep(watch)
+                quotes = (provider.sweep(watch, session=session)
+                          if isinstance(provider, SerpApiProvider) else provider.sweep(watch))
             except Exception:  # noqa: BLE001 — um provider caído não derruba o resto
                 log.exception("Provider %s falhou no watch %s", provider.nome, watch.id)
                 continue
@@ -243,7 +244,7 @@ def job_varredura() -> bool:
         try:
             resultado = executar_varredura(session, providers=_providers_padrao(session))
             confirmados = confirmar_candidatos(session, resultado.candidatos)
-            enviados = despachar(session, confirmados, canais_padrao())
+            enviados = despachar(session, confirmados)
             session.commit()
             log.info(
                 "Varredura concluída: %s watches, %s snapshots, %s candidatos, %s alertas",
@@ -334,7 +335,7 @@ def job_explore() -> bool:
         try:
             resultado = executar_explore(session, provider)
             confirmados = confirmar_candidatos(session, resultado.candidatos, provider)
-            enviados = despachar(session, confirmados, canais_padrao())
+            enviados = despachar(session, confirmados)
             session.commit()
             log.info(
                 "Explore concluído: %s watches, %s destinos, %s alertas",
