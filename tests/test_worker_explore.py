@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal
 
+from voofacil import worker
 from voofacil.models import TipoWatch, Watch
 from voofacil.schemas import PriceQuote
 from voofacil.worker import _meses_a_frente, executar_explore
@@ -42,7 +43,8 @@ def _quote(destino, preco, mes=9, dia=12):
     )
 
 
-def test_executar_explore_varre_watches_regiao_com_area_id(session):
+def test_executar_explore_varre_watches_regiao_com_area_id(session, monkeypatch):
+    monkeypatch.setattr(worker, "_meses_a_frente", lambda qtd, hoje=None: _meses_a_frente(qtd, hoje or date(2026, 9, 1)))
     _watch_regiao(session)
     provider = FakeExploreProvider({9: [_quote("LIS", "3100"), _quote("MAD", "2950")]})
 
@@ -77,7 +79,8 @@ def test_executar_explore_ignora_watch_rota(session):
     assert resultado.snapshots_por_watch == {}
 
 
-def test_executar_explore_gera_candidato_com_limite(session):
+def test_executar_explore_gera_candidato_com_limite(session, monkeypatch):
+    monkeypatch.setattr(worker, "_meses_a_frente", lambda qtd, hoje=None: _meses_a_frente(qtd, hoje or date(2026, 9, 1)))
     w = _watch_regiao(session, preco_limite=Decimal("3000"))
     provider = FakeExploreProvider({9: [_quote("MAD", "2950")]})
 

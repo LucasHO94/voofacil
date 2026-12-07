@@ -32,13 +32,17 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from voofacil.alerts.preferencias import codigo_composicao
 from voofacil.config import settings
-from voofacil.engine.orcamento import ha_orcamento_serpapi, registrar_chamada_serpapi
+from voofacil.engine.orcamento import (
+    ha_cota_do_monitoramento, ha_orcamento_serpapi, registrar_chamada_serpapi,
+    registrar_cota_do_monitoramento, travar_cota_serpapi,
+)
 # A janela aceita pela engine, o recorte por mês e o veredito de viabilidade
 # moram em engine/viabilidade.py justamente para que provider, validação de
 # entrada e diagnóstico do painel não possam divergir — quando cada camada
@@ -50,7 +54,7 @@ from voofacil.engine.viabilidade import (
     recortes_do_mes,
 )
 from voofacil.models import TipoData, TipoWatch, Watch
-from voofacil.schemas import PriceQuote
+from voofacil.schemas import PreferenciasVoo, PriceQuote, TrechoCotado
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +90,10 @@ CIDADES_MULTI_AEROPORTO = {
 
 
 class SerpApiError(RuntimeError):
+    pass
+
+
+class SemCotaParaVolta(SerpApiError):
     pass
 
 
@@ -258,6 +266,7 @@ class SerpApiProvider:
 
     def __init__(self, api_key: str | None = None, client: httpx.Client | None = None):
         self.api_key = api_key if api_key is not None else settings.serpapi_key
+        self.ultimo_status = None
         self._client = client or httpx.Client(timeout=httpx.Timeout(30.0))
 
     @property
@@ -279,13 +288,22 @@ class SerpApiProvider:
         if not self.api_key:
             raise SerpApiError("SERPAPI_KEY ausente — configure no .env")
         # URL absoluta: ignora qualquer base_url do client (evita ambiguidade de barra final)
-        resp = self._client.get(BASE_URL, params={**params, "api_key": self.api_key})
-        resp.raise_for_status()
+        try:
+            resp = self._client.get(BASE_URL, params={**params, "api_key": self.api_key})
+        except httpx.RequestError as exc:
+            raise SerpApiError(f"Conexão com a SerpApi falhou ({type(exc).__name__})") from None
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError:
+            raise SerpApiError(f"SerpApi respondeu HTTP {resp.status_code}") from None
         if ao_cobrar is not None:
             ao_cobrar()
         corpo = resp.json()
         if corpo.get("error"):
-            raise SerpApiError(str(corpo["error"]))
+            if ("hasn't returned any results" in str(corpo["error"]).lower()
+                    and corpo.get("search_metadata", {}).get("status") == "Success"):
+                return {}
+            raise SerpApiError("O provedor retornou um erro na consulta.")
         return corpo
 
     def confirmar_google_flights(
@@ -297,6 +315,10 @@ class SerpApiProvider:
         ao_cobrar: Callable[[], None] | None = None,
         *,
         origem_volta: str | None = None,
+        composicao: tuple[int, int, int] | None = None,
+        pode_cotar_volta: Callable[[], bool] | None = None,
+        preferencias: PreferenciasVoo | None = None,
+        teto_total: Decimal | None = None,
     ) -> PriceQuote | None:
         """Confirma o preço AO VIVO de um itinerário específico (engine=google_flights).
 
@@ -343,6 +365,21 @@ class SerpApiProvider:
             if data_volta:
                 params["return_date"] = data_volta.isoformat()
 
+        if composicao is not None:
+            if preferencias and preferencias.somente_direto:
+                params["stops"] = 1
+            if preferencias and preferencias.companhia:
+                params["include_airlines"] = preferencias.companhia
+            adultos, criancas, bebes = composicao
+            params.update(
+                adults=adultos, children=criancas, infants_on_lap=bebes,
+                travel_class=1, no_cache="true",
+            )
+            return self._cotar_grupo(
+                params, origem, destino, data_ida, data_volta, origem_volta,
+                composicao, ao_cobrar, pode_cotar_volta, preferencias or PreferenciasVoo(), teto_total,
+            )
+
         corpo = self._get(params, ao_cobrar)
         brutos = corpo.get("best_flights") or corpo.get("other_flights") or []
         # Filtra ANTES do min(): um voo com "price": null fazia o min() comparar
@@ -372,6 +409,111 @@ class SerpApiProvider:
             escalas=_escalas_do_voo(mais_barato, multi_city=multi_city),
             fonte=self.nome,
             deep_link=deep_link,
+        )
+
+    def _cotar_grupo(
+        self,
+        params: dict,
+        origem: str,
+        destino: str,
+        data_ida: date,
+        data_volta: date | None,
+        origem_volta: str | None,
+        composicao: tuple[int, int, int],
+        ao_cobrar: Callable[[], None] | None,
+        pode_cotar_volta: Callable[[], bool] | None,
+        preferencias: PreferenciasVoo,
+        teto_total: Decimal | None,
+    ) -> PriceQuote | None:
+        resposta = self._get(params, ao_cobrar)
+        ida = self._melhor_trecho(
+            resposta, origem, destino, data_ida, preferencias, preferencias.horario_ida,
+            exige_token=data_volta is not None, teto=teto_total,
+        )
+        if ida is None:
+            return None
+        voo_ida, total, trecho_ida, distancia_ida = ida
+        trechos = [trecho_ida]
+        distancia_volta = 0
+        if data_volta is not None:
+            if pode_cotar_volta is not None and not pode_cotar_volta():
+                raise SemCotaParaVolta("Cota insuficiente para consultar a volta.")
+            resposta = self._get({**params, "departure_token": voo_ida["departure_token"]}, ao_cobrar)
+            volta = self._melhor_trecho(
+                resposta, origem_volta or destino, origem, data_volta,
+                preferencias, preferencias.horario_volta, teto=teto_total,
+            )
+            if volta is None:
+                return None
+            _, total, trecho_volta, distancia_volta = volta
+            trechos.append(trecho_volta)
+        categoria = None
+        if preferencias.horario_ida is not None or preferencias.horario_volta is not None:
+            categoria = "ALTERNATIVA" if distancia_ida or distancia_volta else "FAVORITO"
+        return PriceQuote(
+            origem=origem,
+            destino=destino,
+            data_ida=data_ida,
+            data_volta=data_volta,
+            origem_volta=origem_volta,
+            preco=total / sum(composicao),
+            preco_total=total,
+            composicao_cotada=codigo_composicao(composicao),
+            moeda=settings.moeda_padrao,
+            cia=voo_ida["flights"][0].get("airline"),
+            escalas=max(t.conexoes for t in trechos),
+            trechos=trechos,
+            categoria=categoria,
+            fonte=self.nome,
+            deep_link=resposta.get("search_metadata", {}).get("google_flights_url"),
+        )
+
+    @staticmethod
+    def _melhor_trecho(
+        resposta: dict, origem: str, destino: str, dia: date,
+        preferencias: PreferenciasVoo, horario: time | None, *,
+        exige_token: bool = False, teto: Decimal | None = None,
+    ) -> tuple[dict, Decimal, TrechoCotado, int] | None:
+        voos = []
+        aeroportos_origem = _ids_busca(origem).split(",")
+        aeroportos_destino = _ids_busca(destino).split(",")
+        for voo in (resposta.get("best_flights") or []) + (resposta.get("other_flights") or []):
+            preco = _preco_numerico(voo.get("price"))
+            pernas = voo.get("flights") or []
+            if preco is None or not pernas or (exige_token and not voo.get("departure_token")):
+                continue
+            partida = pernas[0].get("departure_airport") or {}
+            chegada = pernas[-1].get("arrival_airport") or {}
+            if partida.get("id") not in aeroportos_origem or chegada.get("id") not in aeroportos_destino:
+                continue
+            if preferencias.somente_direto and len(pernas) != 1:
+                continue
+            try:
+                embarque = datetime.fromisoformat(partida["time"])
+                desembarque = datetime.fromisoformat(chegada["time"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if embarque.date() != dia:
+                continue
+            distancia = 0 if horario is None else abs(
+                (embarque.hour - horario.hour) * 60 + embarque.minute - horario.minute
+            )
+            if distancia > preferencias.tolerancia_minutos:
+                continue
+            numeros = [trecho["flight_number"] for trecho in pernas if trecho.get("flight_number")]
+            if preferencias.companhia and (
+                len(numeros) != len(pernas) or any(not numero.startswith(preferencias.companhia) for numero in numeros)
+            ):
+                continue
+            trecho = TrechoCotado(
+                origem=partida["id"], destino=chegada["id"], partida=embarque,
+                chegada=desembarque, numeros=numeros, conexoes=len(pernas) - 1,
+            )
+            voos.append((voo, preco, trecho, distancia))
+        return min(
+            voos,
+            key=lambda item: (teto is not None and item[1] > teto, item[3], item[1]),
+            default=None,
         )
 
     def explorar_regiao(
@@ -460,9 +602,11 @@ class SerpApiProvider:
         passar uma sessão explicitamente (como fazem os testes) reaproveita
         a mesma transação do chamador.
         """
+        self.ultimo_status = None
         if watch.tipo != TipoWatch.ROTA.value or not watch.destino_iata:
             return []
         if not self.configurado:
+            self.ultimo_status = "SEM_CONFIGURACAO"
             return []
 
         # Antes de qualquer coisa, o veredito de viabilidade — que sabe MAIS que
@@ -498,21 +642,47 @@ class SerpApiProvider:
 
             session = SessionLocal()
         try:
-            if not ha_orcamento_serpapi(session):
+            travar_cota_serpapi(session)
+
+            def ha_cota() -> bool:
+                return (ha_orcamento_serpapi(session, prioritario=bool(watch.horarios_proprios))
+                        and ha_cota_do_monitoramento(session, watch))
+
+            def registrar_cota() -> None:
+                registrar_chamada_serpapi(session)
+                registrar_cota_do_monitoramento(session, watch)
+
+            if not ha_cota():
+                self.ultimo_status = "SEM_COTA"
                 log.info("Orçamento SerpApi esgotado (mensal ou diário) — sweep de rota pulado (watch %s)", watch.id)
                 return []
             try:
                 # A contabilização vai por callback (disparado no HTTP 200, antes
                 # do parsing): se o corpo vier com erro ou o parsing falhar, a
                 # chamada já foi cobrada pela SerpApi e precisa constar no contador.
+                grupo = {}
+                preferencias = watch.preferencias_voo
+                if watch.total_passageiros > 1 or preferencias is not None:
+                    grupo = {
+                        "preferencias": preferencias,
+                        "teto_total": watch.preco_limite * watch.total_passageiros if watch.preco_limite else None,
+                        "composicao": watch.composicao,
+                        "pode_cotar_volta": ha_cota,
+                    }
                 quote = self.confirmar_google_flights(
                     watch.origem_iata, watch.destino_iata, data_ida, data_volta,
-                    ao_cobrar=lambda: registrar_chamada_serpapi(session),
+                    ao_cobrar=registrar_cota,
                     origem_volta=watch.origem_volta_iata if watch.open_jaw else None,
+                    **grupo,
                 )
+            except SemCotaParaVolta:
+                self.ultimo_status = "SEM_COTA"
+                return []
             except Exception:  # noqa: BLE001 — 1 falha no sweep multi-fonte não derruba a varredura
+                self.ultimo_status = "FALHA"
                 log.exception("Falha no sweep SerpApi (varredura regular) do watch %s", watch.id)
                 return []
+            self.ultimo_status = "COTADO" if quote else "SEM_OFERTA"
             return [quote] if quote else []
         finally:
             if sessao_propria:

@@ -10,16 +10,52 @@ watches; o diário (padrão 8) evita isso mesmo com folga no mês.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
 from voofacil.config import settings
-from voofacil.models import ContadorApi, ContadorDiarioApi
+from voofacil.models import ContadorApi, ContadorDiarioApi, CotaMonitoramento, Watch
+
+
+_FUSO_BRASIL = timezone(timedelta(hours=-3))
+
+
+def _hoje_brasil() -> date:
+    return datetime.now(_FUSO_BRASIL).date()
+
+
+def travar_cota_serpapi(session) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(635941025)"))
+
+
+def ha_cota_do_monitoramento(session, watch: Watch, hoje: date | None = None) -> bool:
+    if not watch.horarios_proprios:
+        return True
+    hoje = hoje or _hoje_brasil()
+    for periodo, limite in ((_ano_mes(hoje), 150), (hoje.isoformat(), 4)):
+        uso = session.get(CotaMonitoramento, (watch.id, periodo))
+        if uso is not None and uso.chamadas >= limite:
+            return False
+    return True
+
+
+def registrar_cota_do_monitoramento(session, watch: Watch, hoje: date | None = None) -> None:
+    if not watch.horarios_proprios:
+        return
+    hoje = hoje or _hoje_brasil()
+    for periodo in (_ano_mes(hoje), hoje.isoformat()):
+        uso = session.get(CotaMonitoramento, (watch.id, periodo))
+        if uso is None:
+            session.add(CotaMonitoramento(watch_id=watch.id, periodo=periodo, chamadas=1))
+        else:
+            uso.chamadas += 1
+    session.flush()
 
 
 def _ano_mes(hoje: date | None = None) -> str:
-    d = hoje or date.today()
+    d = hoje or _hoje_brasil()
     return f"{d.year:04d}-{d.month:02d}"
 
 
@@ -55,7 +91,7 @@ def registrar_chamada(session, provedor: str, hoje: date | None = None) -> int:
 
 
 def _dia_str(hoje: date | None = None) -> str:
-    return (hoje or date.today()).isoformat()
+    return (hoje or _hoje_brasil()).isoformat()
 
 
 def consumo_diario(session, provedor: str, hoje: date | None = None) -> int:
@@ -89,14 +125,24 @@ def registrar_chamada_diaria(session, provedor: str, hoje: date | None = None) -
     return row.chamadas
 
 
-def ha_orcamento_serpapi(session, hoje: date | None = None) -> bool:
-    """Combina o teto mensal (free tier, ex.: 250) E o teto diário (ex.: 8) da
-    SerpApi — usado nos 3 pontos onde ela é chamada (sweep multi-fonte,
-    confirmação de candidato, Explore). Basta UM dos dois estourar para
-    bloquear; nenhum contador é decrementado quando bloqueado."""
+def ha_orcamento_serpapi(session, hoje: date | None = None, *, prioritario: bool = False) -> bool:
+    """Reserva a franquia do piloto enquanto houver monitoramento próprio ativo."""
+    hoje = hoje or _hoje_brasil()
+    mensal = settings.serpapi_orcamento_mes
+    diario = settings.serpapi_orcamento_dia
+    if not prioritario and session.scalar(
+        select(Watch.id).where(Watch.ativo, Watch.horarios_proprios.is_not(None), Watch.data_fim > hoje).limit(1)
+    ) is not None:
+        def uso_proprio(periodo: str) -> int:
+            return session.scalar(select(func.sum(CotaMonitoramento.chamadas)).where(
+                CotaMonitoramento.periodo == periodo
+            )) or 0
+
+        mensal -= max(0, min(150, mensal) - uso_proprio(_ano_mes(hoje)))
+        diario -= max(0, min(4, diario) - uso_proprio(hoje.isoformat()))
     return (
-        ha_orcamento(session, "SERPAPI", settings.serpapi_orcamento_mes, hoje)
-        and ha_orcamento_diario(session, "SERPAPI", settings.serpapi_orcamento_dia, hoje)
+        ha_orcamento(session, "SERPAPI", mensal, hoje)
+        and ha_orcamento_diario(session, "SERPAPI", diario, hoje)
     )
 
 

@@ -47,12 +47,13 @@ import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from voofacil.alerts.dispatcher import canais_padrao, despachar
+from voofacil.alerts.dispatcher import despachar
 from voofacil.config import descricao_banco, settings
 from voofacil.db import SessionLocal, init_db
 from voofacil.engine.agendamento import (
+    consulta_propria_devida,
     garantir_horarios_padrao,
     horarios_devidos,
     listar_horarios,
@@ -61,7 +62,9 @@ from voofacil.engine.agendamento import (
 from voofacil.engine.confirmacao import confirmar_candidatos
 from voofacil.engine.detector import avaliar_snapshot
 from voofacil.engine.filtros import atende_criterios, atende_criterios_descoberta
-from voofacil.engine.orcamento import ha_orcamento_serpapi, registrar_chamada_serpapi
+from voofacil.engine.orcamento import (
+    ha_orcamento_serpapi, registrar_chamada_serpapi, travar_cota_serpapi,
+)
 from voofacil.engine.store import persistir_quotes
 from voofacil.engine.viabilidade import motivo_inviavel
 from voofacil.models import HorarioAgendado, TipoHorario, TipoWatch, Watch
@@ -94,6 +97,7 @@ TETO_CANDIDATOS_POR_WATCH = 3
 class ResultadoVarredura:
     snapshots_por_watch: dict[int, int] = field(default_factory=dict)
     candidatos: list[Candidato] = field(default_factory=list)
+    status_por_watch: dict[int, str] = field(default_factory=dict)
 
 
 def _chave_viagem(cand: Candidato) -> tuple:
@@ -172,46 +176,74 @@ def deduplicar_candidatos(
     return resultado
 
 
-def executar_varredura(session, providers: list[Provider]) -> ResultadoVarredura:
-    """Varre os watches ativos, persiste snapshots e avalia gatilhos de alerta.
-
-    Commit fica a cargo do chamador.
-    """
+def executar_varredura(
+    session, providers: list[Provider], *, ids: set[int] | None = None,
+    incluir_proprios: bool = True, agora: datetime | None = None,
+) -> ResultadoVarredura:
+    """Executa buscas e registra o resultado de cada monitoramento na mesma sessão."""
+    agora = agora or datetime.now(timezone.utc)
+    hoje = (agora - timedelta(hours=_OFFSET_UTC_PARA_BRT_HORAS)).date()
+    stmt = select(Watch).where(Watch.ativo).order_by(Watch.id)
+    if ids is not None:
+        stmt = stmt.where(Watch.id.in_(ids))
+    elif not incluir_proprios:
+        stmt = stmt.where(Watch.horarios_proprios.is_(None))
     resultado = ResultadoVarredura()
-    watches = session.scalars(select(Watch).where(Watch.ativo)).all()
-    if not watches:
-        log.info("Nenhum watch ativo — nada a varrer")
-        return resultado
-
-    for watch in watches:
+    for watch in session.scalars(stmt).all():
         total = 0
-        for provider in providers:
-            try:
-                quotes = provider.sweep(watch)
-            except Exception:  # noqa: BLE001 — um provider caído não derruba o resto
-                log.exception("Provider %s falhou no watch %s", provider.nome, watch.id)
-                continue
-            quotes = [q for q in quotes if atende_criterios(watch, q)]
-            novos = persistir_quotes(session, watch, quotes)
-            total += len(novos)
-            for snap in novos:
-                candidato = avaliar_snapshot(session, watch, snap)
-                if candidato:
-                    resultado.candidatos.append(candidato)
-        resultado.snapshots_por_watch[watch.id] = total
-        # "0 snapshots" sozinho é a mesma frase para "a rota não tem oferta",
-        # "a API caiu" e "seus critérios se contradizem". Quando é o terceiro
-        # caso, o log passa a dizer QUAL critério é o culpado.
-        motivo = motivo_inviavel(watch) if total == 0 else None
-        if motivo:
-            log.warning("Watch %s (%s): 0 snapshots — %s", watch.id, watch.nome, motivo)
+        falhou = False
+        prefere = watch.preferencias_voo
+        exige_cotacao_ao_vivo = prefere is not None or watch.total_passageiros > 1
+        motivo = motivo_inviavel(watch)
+        status = "SEM_OFERTA"
+        if watch.horarios_proprios and watch.data_fim <= hoje:
+            watch.ativo = False
+            status = "ENCERRADO"
+        elif motivo:
+            status = "CRITERIOS_INVALIDOS"
         else:
-            log.info("Watch %s (%s): %s snapshots", watch.id, watch.nome, total)
+            if exige_cotacao_ao_vivo:
+                status = "SEM_COTA" if settings.serpapi_key else "SEM_CONFIGURACAO"
+            for provider in providers:
+                if exige_cotacao_ao_vivo and provider.nome != "SERPAPI":
+                    continue
+                try:
+                    if isinstance(provider, SerpApiProvider):
+                        quotes = provider.sweep(watch, session=session)
+                        status = provider.ultimo_status or status
+                    else:
+                        quotes = provider.sweep(watch)
+                        status = getattr(provider, "ultimo_status", None) or status
+                except Exception:
+                    falhou = True
+                    log.exception("Provider %s falhou no watch %s", provider.nome, watch.id)
+                    continue
+                falhou |= status == "FALHA"
+                quotes = [q for q in quotes if atende_criterios(watch, q)]
+                novos = persistir_quotes(session, watch, quotes)
+                total += len(novos)
+                for snap in novos:
+                    candidato = avaliar_snapshot(session, watch, snap)
+                    if candidato:
+                        resultado.candidatos.append(candidato)
+        if total:
+            status = "COTADO"
+        elif falhou:
+            status = "FALHA"
+        elif status == "COTADO":
+            status = "SEM_OFERTA"
+        watch.ultima_consulta = agora
+        watch.ultima_consulta_status = status
+        resultado.snapshots_por_watch[watch.id] = total
+        resultado.status_por_watch[watch.id] = status
+        log.info("Watch %s: %s (%s cotações)", watch.id, status, total)
     resultado.candidatos = deduplicar_candidatos(resultado.candidatos)
     return resultado
 
 
-def _providers_padrao(session, serpapi: SerpApiProvider | None = None) -> list[Provider]:
+def _providers_padrao(
+    session, serpapi: SerpApiProvider | None = None, *, incluir_prioritario: bool = False,
+) -> list[Provider]:
     """Providers usados na varredura regular (3x/dia).
 
     A Travelpayouts (cache) é sempre incluída — é a fonte barata/de volume.
@@ -226,34 +258,44 @@ def _providers_padrao(session, serpapi: SerpApiProvider | None = None) -> list[P
     """
     providers: list[Provider] = [TravelpayoutsProvider()]
     serpapi = serpapi or SerpApiProvider()
-    if serpapi.configurado and ha_orcamento_serpapi(session):
+    if serpapi.configurado and ha_orcamento_serpapi(session, prioritario=incluir_prioritario):
         providers.append(serpapi)
     return providers
 
 
 def job_varredura() -> bool:
-    """Job agendado: sessão própria, commit no fim, erros logados.
+    return _job_varredura(incluir_proprios=False)
 
-    Devolve True se a varredura concluiu e False se abortou. Quem chama
-    (job_auto) usa isso para NÃO carimbar o horário como executado quando a
-    rodada falhou — senão uma API fora do ar consumiria a ocorrência do dia
-    e o horário só voltaria a ser tentado no dia seguinte.
-    """
+
+def rodar_varredura(
+    session, *, ids: set[int] | None = None,
+    incluir_proprios: bool = True, agora: datetime | None = None,
+) -> tuple[ResultadoVarredura, int]:
+    if session.get_bind().dialect.name == "postgresql":
+        if not session.scalar(text("SELECT pg_try_advisory_xact_lock(635941027)")):
+            raise RuntimeError("Já existe uma varredura em andamento.")
+    resultado = executar_varredura(
+        session, _providers_padrao(session, incluir_prioritario=incluir_proprios or ids is not None),
+        ids=ids, incluir_proprios=incluir_proprios, agora=agora,
+    )
+    confirmados = confirmar_candidatos(session, resultado.candidatos)
+    enviados = despachar(session, confirmados)
+    session.commit()
+    return resultado, len(enviados)
+
+
+def _job_varredura(
+    *, ids: set[int] | None = None, incluir_proprios: bool = True,
+    agora: datetime | None = None,
+) -> bool:
     with SessionLocal() as session:
         try:
-            resultado = executar_varredura(session, providers=_providers_padrao(session))
-            confirmados = confirmar_candidatos(session, resultado.candidatos)
-            enviados = despachar(session, confirmados, canais_padrao())
-            session.commit()
-            log.info(
-                "Varredura concluída: %s watches, %s snapshots, %s candidatos, %s alertas",
-                len(resultado.snapshots_por_watch),
-                sum(resultado.snapshots_por_watch.values()),
-                len(resultado.candidatos),
-                len(enviados),
+            resultado, enviados = rodar_varredura(
+                session, ids=ids, incluir_proprios=incluir_proprios, agora=agora,
             )
-            return True
-        except Exception:  # noqa: BLE001
+            log.info("Varredura: %s cotações; %s alertas", sum(resultado.snapshots_por_watch.values()), enviados)
+            return "FALHA" not in resultado.status_por_watch.values()
+        except Exception:
             session.rollback()
             log.exception("Varredura abortada")
             return False
@@ -292,6 +334,7 @@ def executar_explore(session, provider: SerpApiProvider) -> ResultadoVarredura:
     if not watches:
         return resultado
 
+    travar_cota_serpapi(session)
     for watch in watches:
         total = 0
         for mes in _meses_para_explorar(watch, MESES_EXPLORE_A_FRENTE):
@@ -334,7 +377,7 @@ def job_explore() -> bool:
         try:
             resultado = executar_explore(session, provider)
             confirmados = confirmar_candidatos(session, resultado.candidatos, provider)
-            enviados = despachar(session, confirmados, canais_padrao())
+            enviados = despachar(session, confirmados)
             session.commit()
             log.info(
                 "Explore concluído: %s watches, %s destinos, %s alertas",
@@ -422,7 +465,7 @@ def _marcar_executados_por_id(ids: list[int], agora_utc: datetime) -> None:
         marcar_executados(session, horarios, agora_utc)
 
 
-def job_auto(agora_utc: datetime | None = None) -> None:
+def job_auto(agora_utc: datetime | None = None) -> bool:
     """Job único do poll de frequência fixa (chamado a cada
     `settings.agendamento_poll_minutos`, tanto pelo GitHub Actions quanto
     pelo daemon local) — decide via banco se há varredura e/ou explore
@@ -458,7 +501,7 @@ def job_auto(agora_utc: datetime | None = None) -> None:
             "Hoje não é dia permitido por scan_dias_semana=%s — nada agendado",
             settings.scan_dias_semana,
         )
-        return
+        return True
 
     with SessionLocal() as session:
         garantir_horarios_padrao(session)
@@ -471,7 +514,12 @@ def job_auto(agora_utc: datetime | None = None) -> None:
         rotulos_varredura = ", ".join(_hhmm(h) for h in devidos_varredura)
         rotulos_explore = ", ".join(_hhmm(h) for h in devidos_explore)
 
-        if not ids_varredura and not ids_explore:
+        ids_proprios = {
+            watch.id for watch in session.scalars(
+                select(Watch).where(Watch.ativo, Watch.horarios_proprios.is_not(None))
+            ) if consulta_propria_devida(watch, agora_utc)
+        }
+        if not ids_varredura and not ids_explore and not ids_proprios:
             # Caminho mais comum (a maioria dos polls não tem nada a fazer):
             # loga o estado completo do agendamento, senão um agendamento morto
             # fica indistinguível de um agendamento ocioso.
@@ -481,13 +529,17 @@ def job_auto(agora_utc: datetime | None = None) -> None:
                 _resumo_horarios(listar_horarios(session, TipoHorario.VARREDURA.value)),
                 _resumo_horarios(listar_horarios(session, TipoHorario.EXPLORE.value)),
             )
-            return
+            return True
 
+    sucesso = True
+    if ids_proprios:
+        sucesso = _job_varredura(ids=ids_proprios, agora=agora_utc)
     if ids_varredura:
         log.info("Varredura devida — recuperando horário(s) %s (BRT)", rotulos_varredura)
         if job_varredura():                                   # só carimba se CONCLUIU
             _marcar_executados_por_id(ids_varredura, agora_utc)
         else:
+            sucesso = False
             log.warning(
                 "Varredura abortada — horário(s) %s continuam devidos e serão "
                 "retentados no próximo poll", rotulos_varredura,
@@ -497,10 +549,13 @@ def job_auto(agora_utc: datetime | None = None) -> None:
         if job_explore():
             _marcar_executados_por_id(ids_explore, agora_utc)
         else:
+            sucesso = False
             log.warning(
                 "Explore abortado — horário(s) %s continuam devidos e serão "
                 "retentados no próximo poll", rotulos_explore,
             )
+
+    return sucesso
 
 
 def _abortar_se_sqlite_no_actions() -> None:
@@ -571,14 +626,12 @@ def main() -> None:
     init_db()
 
     if args.once:
-        job_varredura()
-        return
+        raise SystemExit(0 if _job_varredura() else 1)
     if args.once_explore:
         job_explore()
         return
     if args.auto:
-        job_auto()
-        return
+        raise SystemExit(0 if job_auto() else 1)
 
     # Import tardio: APScheduler só é necessário no modo daemon
     from apscheduler.schedulers.blocking import BlockingScheduler

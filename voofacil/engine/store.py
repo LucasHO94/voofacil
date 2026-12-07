@@ -1,6 +1,8 @@
 """Persistência das cotações coletadas — transforma PriceQuote em PriceSnapshot."""
 from __future__ import annotations
 
+import json
+
 from voofacil.models import PriceSnapshot, Watch
 from voofacil.schemas import PriceQuote
 
@@ -20,6 +22,11 @@ def persistir_quotes(session, watch: Watch, quotes: list[PriceQuote]) -> list[Pr
             data_ida=q.data_ida,
             data_volta=q.data_volta,
             preco=q.preco,
+            preco_total=q.preco_total,
+            composicao_cotada=q.composicao_cotada,
+            origem_volta_iata=q.origem_volta,
+            trechos_json=json.dumps([t.model_dump(mode='json') for t in q.trechos]) if q.trechos else None,
+            categoria=q.categoria,
             moeda=q.moeda,
             cia=q.cia,
             escalas=q.escalas,

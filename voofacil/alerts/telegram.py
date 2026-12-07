@@ -49,6 +49,6 @@ class TelegramChannel:
             resp = self._client.post(f"/bot{self.token}/sendMessage", json=payload)
             resp.raise_for_status()
             return bool(resp.json().get("ok"))
-        except httpx.HTTPError as exc:
-            log.error("Falha ao enviar Telegram: %s", exc)
+        except (httpx.HTTPError, ValueError) as exc:
+            log.error("Falha ao enviar Telegram: %s", type(exc).__name__)
             return False

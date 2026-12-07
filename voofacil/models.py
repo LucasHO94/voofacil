@@ -27,6 +27,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from voofacil.schemas import PreferenciasVoo
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -97,13 +99,17 @@ class Watch(Base):
     preco_minimo: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))   # piso de preço
     preco_aproximado: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))  # preço-alvo informativo
     moeda: Mapped[str] = mapped_column(String(3), default="BRL")
-    # Tamanho do grupo que vai viajar. NÃO entra na busca: as cotações são
-    # sempre por 1 passageiro, e `preco_limite` é comparado com esse preço
-    # individual. Serve para o painel e o alerta mostrarem o custo total do
-    # grupo (preço x passageiros) — buscar com adults=N devolveria apenas
-    # tarifas com N assentos na mesma classe, tipicamente mais caras por pessoa
-    # do que a promoção de 1-2 assentos que interessa detectar.
+    # Total de viajantes, incluindo crianças e bebês. O teto do grupo é
+    # preco_limite multiplicado por este total.
     passageiros: Mapped[int] = mapped_column(default=1)
+    criancas: Mapped[int | None]
+    bebes_colo: Mapped[int | None]
+    canal_alerta: Mapped[str | None] = mapped_column(String(10))
+    destinatario_alerta: Mapped[str | None] = mapped_column(String(254))
+    preferencia_voo_json: Mapped[str | None] = mapped_column(Text)
+    horarios_proprios: Mapped[str | None] = mapped_column(String(80))
+    ultima_consulta: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ultima_consulta_status: Mapped[str | None] = mapped_column(String(24))
     ativo: Mapped[bool] = mapped_column(Boolean, default=True)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -172,6 +178,17 @@ class Watch(Base):
         return self.passageiros or 1
 
     @property
+    def composicao(self) -> tuple[int, int, int]:
+        criancas, bebes = self.criancas or 0, self.bebes_colo or 0
+        return self.total_passageiros - criancas - bebes, criancas, bebes
+
+    @property
+    def preferencias_voo(self) -> PreferenciasVoo | None:
+        if self.preferencia_voo_json:
+            return PreferenciasVoo.model_validate_json(self.preferencia_voo_json)
+        return None
+
+    @property
     def open_jaw(self) -> bool:
         """True se a volta parte de uma cidade diferente do destino da ida."""
         return bool(self.origem_volta_iata) and self.origem_volta_iata != self.destino_iata
@@ -194,6 +211,11 @@ class PriceSnapshot(Base):
     data_ida: Mapped[date]
     data_volta: Mapped[date | None]
     preco: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    preco_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    composicao_cotada: Mapped[str | None] = mapped_column(String(24))
+    origem_volta_iata: Mapped[str | None] = mapped_column(String(3))
+    trechos_json: Mapped[str | None] = mapped_column(Text)
+    categoria: Mapped[str | None] = mapped_column(String(12))
     moeda: Mapped[str] = mapped_column(String(3), default="BRL")
     cia: Mapped[str | None] = mapped_column(String(60))
     escalas: Mapped[int | None]
@@ -218,6 +240,7 @@ class Alerta(Base):
     snapshot_id: Mapped[int] = mapped_column(ForeignKey("price_snapshot.id"))
     gatilho: Mapped[str] = mapped_column(String(12))
     preco: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    preco_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     confirmado_ao_vivo: Mapped[bool] = mapped_column(Boolean, default=False)
     canal: Mapped[str] = mapped_column(String(10))                    # TELEGRAM | EMAIL
     enviado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -228,6 +251,28 @@ class Alerta(Base):
     __table_args__ = (
         Index("ix_alerta_watch", "watch_id", "enviado_em"),
     )
+
+
+class CotaMonitoramento(Base):
+    __tablename__ = "cota_monitoramento"
+
+    watch_id: Mapped[int] = mapped_column(primary_key=True)
+    periodo: Mapped[str] = mapped_column(String(10), primary_key=True)
+    chamadas: Mapped[int] = mapped_column(default=0)
+
+
+class ConfiguracaoAgendamento(Base):
+    __tablename__ = "configuracao_agendamento"
+
+    tipo: Mapped[str] = mapped_column(String(10), primary_key=True)
+
+
+class EnvioCodigoAcesso(Base):
+    __tablename__ = "envio_codigo_acesso"
+
+    dia: Mapped[date] = mapped_column(primary_key=True)
+    quantidade: Mapped[int] = mapped_column(default=0)
+    ultimo_envio: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ContadorApi(Base):
