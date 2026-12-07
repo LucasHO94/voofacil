@@ -30,7 +30,7 @@ else:
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-VERSAO_SCHEMA = 1
+VERSAO_SCHEMA = 2
 
 
 def init_db() -> None:

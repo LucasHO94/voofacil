@@ -267,6 +267,14 @@ class ConfiguracaoAgendamento(Base):
     tipo: Mapped[str] = mapped_column(String(10), primary_key=True)
 
 
+class EnvioCodigoAcesso(Base):
+    __tablename__ = "envio_codigo_acesso"
+
+    dia: Mapped[date] = mapped_column(primary_key=True)
+    quantidade: Mapped[int] = mapped_column(default=0)
+    ultimo_envio: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ContadorApi(Base):
     """Orçamento mensal de chamadas por provedor (ex.: SerpApi 250/mês)."""
 
