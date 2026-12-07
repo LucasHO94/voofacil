@@ -202,9 +202,11 @@ a revisão em `voofacil_schema_version`.
 No painel conectado ao PostgreSQL, a URL pública mostra a tela de acesso.
 Para administrar os monitoramentos, solicite um código pelo endereço
 `ALERT_EMAIL_TO` já configurado no servidor (ou `SMTP_USER` quando o
-primeiro estiver vazio). O código vale por dez minutos e funciona somente
-na sessão do navegador que o solicitou. O destinatário do alerta de viagem
-é configurado separadamente no monitoramento.
+primeiro estiver vazio). O código vale por dez minutos e funciona na aba
+que o solicitou. Depois da entrada, a sessão dura até 30 dias no mesmo
+navegador, inclusive após atualizar a página. **Sair da administração**
+revoga a sessão e remove o cookie. O destinatário do alerta de viagem é
+configurado separadamente no monitoramento.
 
 Para quatro viajantes com máximo de R$ 350, o alerta usa o total de até
 R$ 1.400, inclusive. Em rotas com mais de um passageiro, o total precisa vir

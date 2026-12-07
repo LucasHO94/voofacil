@@ -3,7 +3,7 @@
 # O Streamlit Cloud escolhe o PRIMEIRO arquivo de deps na ordem
 # uv.lock > Pipfile > environment.yml > requirements.txt > pyproject.toml,
 # então este arquivo vence o pyproject.toml no deploy.
-streamlit>=1.35
+streamlit>=1.52
 sqlalchemy>=2.0
 pydantic>=2.7
 pydantic-settings>=2.2

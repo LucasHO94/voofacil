@@ -3,17 +3,72 @@
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from hmac import compare_digest
-from secrets import randbelow, token_hex
+from re import fullmatch
+from secrets import randbelow, token_hex, token_urlsafe
 from time import monotonic
 
 import streamlit as st
-from sqlalchemy import text
+from sqlalchemy import delete, text
 
 from voofacil.alerts.email import EmailChannel
 from voofacil.alerts.mensagem import Mensagem
 from voofacil.config import settings
 from voofacil.db import SessionLocal
-from voofacil.models import EnvioCodigoAcesso
+from voofacil.models import EnvioCodigoAcesso, SessaoPainel
+
+
+_COOKIE = "__Host-voofacil_admin"
+_PRAZO_SESSAO = timedelta(days=30)
+_COOKIE_COMPONENTE = st.components.v2.component(
+    "voofacil_cookie_sessao",
+    js="""
+export default function({data}) {
+    const {nome, token, prazo} = data;
+    if (token !== "" && !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
+    document.cookie = nome + "=" + token + "; Path=/; Max-Age=" + prazo
+        + "; Secure; SameSite=Strict";
+}
+""",
+)
+
+
+def _resumo_sessao(token: str, destinatario: str) -> str:
+    return sha256(f"{destinatario.casefold()}:{token}".encode()).hexdigest()
+
+
+def _criar_sessao(destinatario: str, agora: datetime) -> str:
+    token = token_urlsafe(32)
+    with SessionLocal.begin() as session:
+        session.execute(delete(SessaoPainel).where(SessaoPainel.expira_em <= agora))
+        session.add(SessaoPainel(
+            resumo=_resumo_sessao(token, destinatario), expira_em=agora + _PRAZO_SESSAO,
+        ))
+    return token
+
+
+def _sessao_valida(token: str | None, destinatario: str, agora: datetime) -> bool:
+    if not destinatario or not token or not fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        return False
+    with SessionLocal() as session:
+        registro = session.get(SessaoPainel, _resumo_sessao(token, destinatario))
+        if registro is None:
+            return False
+        validade = registro.expira_em
+        if validade.tzinfo is None:
+            validade = validade.replace(tzinfo=timezone.utc)
+        return validade > agora
+
+
+def _encerrar_sessao(token: str, destinatario: str) -> None:
+    with SessionLocal.begin() as session:
+        session.execute(delete(SessaoPainel).where(
+            SessaoPainel.resumo == _resumo_sessao(token, destinatario)
+        ))
+
+
+def _gravar_cookie(token: str) -> None:
+    prazo = int(_PRAZO_SESSAO.total_seconds()) if token else 0
+    _COOKIE_COMPONENTE(data={"nome": _COOKIE, "token": token, "prazo": prazo}, height=1)
 
 
 def _reservar_envio(agora: datetime) -> bool:
@@ -69,23 +124,33 @@ def _conferir_codigo(codigo: str, estado, agora: float) -> bool:
     if not compare_digest(desafio["resumo"], _resumo_codigo(desafio["sal"], codigo.strip())):
         return False
     estado.pop("voofacil_codigo", None)
-    estado["voofacil_acesso_ate"] = agora + 8 * 3600
     return True
 
 
 def permitir_painel() -> bool:
     if not settings.sqlalchemy_url.startswith("postgres"):
         return True
-    if st.session_state.get("voofacil_acesso_ate", 0) > monotonic():
+    estado = st.session_state
+    destinatario = (settings.alert_email_to or settings.smtp_user).strip()
+    agora = datetime.now(timezone.utc)
+    token = estado.get("voofacil_token_sessao") or st.context.cookies.get(_COOKIE)
+    if _sessao_valida(token, destinatario, agora):
         if st.sidebar.button("Sair da administração"):
-            st.session_state.pop("voofacil_acesso_ate", None)
+            _encerrar_sessao(token, destinatario)
+            estado.pop("voofacil_token_sessao", None)
+            estado["voofacil_cookie_pendente"] = ""
             st.rerun()
+        if estado.pop("voofacil_cookie_pendente", None) == token:
+            _gravar_cookie(token)
         return True
+    estado.pop("voofacil_token_sessao", None)
+    if estado.pop("voofacil_cookie_pendente", None) == "":
+        _gravar_cookie("")
 
     st.title("✈️ VooFácil")
     st.write("Monitore passagens, acompanhe o preço da viagem e receba alertas no seu limite.")
     st.subheader("Acesse seus monitoramentos")
-    destinatario = (settings.alert_email_to or settings.smtp_user).strip()
+    st.caption("Este navegador mantém o acesso por até 30 dias.")
     with st.form("solicitar_codigo_voofacil"):
         email = st.text_input("E-mail da administração", max_chars=254)
         if st.form_submit_button("Enviar código de acesso"):
@@ -94,7 +159,10 @@ def permitir_painel() -> bool:
     with st.form("validar_codigo_voofacil"):
         codigo = st.text_input("Código de acesso", type="password", max_chars=8)
         if st.form_submit_button("Entrar"):
-            if _conferir_codigo(codigo, st.session_state, monotonic()):
+            if _conferir_codigo(codigo, estado, monotonic()):
+                token = _criar_sessao(destinatario, agora)
+                estado["voofacil_token_sessao"] = token
+                estado["voofacil_cookie_pendente"] = token
                 st.rerun()
             st.error("Código inválido ou expirado. Você pode pedir um novo código.")
     return False

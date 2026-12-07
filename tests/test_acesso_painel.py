@@ -14,7 +14,7 @@ def test_codigo_so_pode_ser_usado_uma_vez_na_sessao():
     assert not acesso._conferir_codigo("12345678", {}, 101)
     assert not acesso._conferir_codigo("12345670", estado, 101)
     assert acesso._conferir_codigo("12345678", estado, 102)
-    assert estado["voofacil_acesso_ate"] == 102 + 8 * 3600
+    assert "voofacil_codigo" not in estado
     assert not acesso._conferir_codigo("12345678", estado, 103)
 
 
@@ -46,3 +46,18 @@ def test_formulario_nao_envia_codigo_a_destinatario_arbitrario(monkeypatch):
     acesso._enviar_codigo("outro@example.com", "admin@example.com", estado)
     canal.assert_not_called()
     assert not estado
+
+
+def test_sessao_persiste_sem_estado_da_aba_e_e_revogada_ao_sair(session, monkeypatch):
+    monkeypatch.setattr(acesso, "SessionLocal", sessionmaker(bind=session.get_bind()))
+    agora = datetime(2027, 2, 1, tzinfo=timezone.utc)
+    admin = "admin@example.com"
+    token = acesso._criar_sessao(admin, agora)
+
+    assert acesso._sessao_valida(token, admin, agora + timedelta(days=29))
+    assert not acesso._sessao_valida(token, "outro@example.com", agora)
+    assert not acesso._sessao_valida("token-incorreto", admin, agora)
+    assert not acesso._sessao_valida(token, admin, agora + timedelta(days=30))
+
+    acesso._encerrar_sessao(token, admin)
+    assert not acesso._sessao_valida(token, admin, agora + timedelta(days=1))

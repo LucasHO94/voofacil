@@ -275,6 +275,13 @@ class EnvioCodigoAcesso(Base):
     ultimo_envio: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class SessaoPainel(Base):
+    __tablename__ = "sessao_painel"
+
+    resumo: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expira_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class ContadorApi(Base):
     """Orçamento mensal de chamadas por provedor (ex.: SerpApi 250/mês)."""
 
