@@ -27,7 +27,6 @@ import streamlit as st  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
 from voofacil.alerts.mensagem import fmt_brl
-from voofacil.app.acesso import permitir_painel
 from voofacil.db import VERSAO_SCHEMA, SessionLocal, init_db
 from voofacil.engine.baseline import baseline_rota
 from voofacil.engine.queries import (
@@ -1415,8 +1414,6 @@ def aba_agendamento(session):
 
 
 def main() -> None:
-    if not permitir_painel():
-        return
     with SessionLocal() as session:
         _renderizar(session)
 
