@@ -14,6 +14,15 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+# A prévia não se conecta mais ao banco de teste.
+if __name__ == "__main__":
+    import streamlit as st
+
+    st.set_page_config(page_title="VooFácil", page_icon="✈️")
+    st.title("Prévia do VooFácil encerrada")
+    st.link_button("Abrir o VooFácil", "https://voofacil.streamlit.app/")
+    st.stop()
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 # CRÍTICO: injeta st.secrets -> os.environ ANTES de importar voofacil.config/db,
