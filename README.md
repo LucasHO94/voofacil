@@ -135,8 +135,8 @@ horário.
 
 Tanto a nuvem (GitHub Actions, ver `.github/workflows/worker.yml`) quanto o
 modo daemon local usam o **mesmo mecanismo de poll**: rodam
-`voofacil.worker.job_auto()` de tempos em tempos — cron `*/15 * * * *` na
-nuvem (fixo de propósito, nunca precisa mudar), a cada
+`voofacil.worker.job_auto()` de tempos em tempos — nos disparos do GitHub
+Actions na nuvem ou a cada
 `agendamento_poll_minutos` no daemon local — e é o `job_auto()` que decide,
 olhando o banco, se dispara a varredura e/ou o explore. Quando não há nada
 devido, ele sai rápido sem gastar nenhuma chamada de API.
@@ -162,9 +162,9 @@ misfire handling do APScheduler. Cada `HorarioAgendado` guarda um carimbo
 recente posterior a esse carimbo, e `marcar_executados()` carimba depois que
 a varredura de fato rodou. Consequências práticas:
 
-- **Nenhum horário é perdido, só eventualmente atrasado.** Se o horário das
-  09:00 passou e o próximo disparo real do GitHub Actions só acontece às
-  11:37, a varredura acontece às 11:37.
+- **Horários pendentes compartilham uma rodada.** Se as consultas das 09:00
+  e 12:00 estiverem pendentes às 13:00, a próxima rodada faz uma única busca.
+  Uma oferta que expire entre as consultas pode passar despercebida.
 - **Nada acumula.** A comparação é sempre contra a ocorrência *mais recente*
   do horário, então cada horário dispara no máximo uma vez por dia — um
   worker parado o dia inteiro não gera uma enxurrada de execuções atrasadas.
@@ -190,7 +190,11 @@ admite alternativas próximas, identificadas como tal na cotação. Os números
 e horários dos trechos são guardados com o preço.
 
 Uma rota pode informar até dois horários próprios no fuso de Brasília, por
-exemplo `08:00,19:00`. O worker recupera o horário mais recente no próximo
+exemplo `08:00,19:00`. Em **Agendamento → Por monitoramento**, você pode editar
+esses horários e conferir quando ocorreu a última consulta. Apague os horários
+próprios para voltar a usar a varredura geral. **Horários gerais** mostra os
+horários ativos ou pausados e as últimas execuções registradas pelo worker.
+O worker recupera o horário mais recente no próximo
 disparo da infraestrutura. Cada rota com horários próprios pode usar até
 quatro buscas diárias e 150 no mês, sujeitas ao teto global da SerpApi.
 O acompanhamento termina na data da ida ou pode ser pausado no painel.

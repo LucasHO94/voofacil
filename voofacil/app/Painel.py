@@ -28,12 +28,13 @@ from sqlalchemy import func, select  # noqa: E402
 
 from voofacil.alerts.mensagem import fmt_brl
 from voofacil.app.acesso import permitir_painel
-from voofacil.db import SessionLocal, init_db
+from voofacil.db import VERSAO_SCHEMA, SessionLocal, init_db
 from voofacil.engine.baseline import baseline_rota
 from voofacil.engine.queries import (
     alertas_do_watch,
     alertas_recentes,
     alternar_ativo,
+    atualizar_horarios_watch,
     atualizar_watch,
     criar_watch_regiao,
     criar_watch_rota,
@@ -48,10 +49,7 @@ from voofacil.engine.viabilidade import (
     noites_implicitas,
     noites_implicitas_do_watch,
 )
-from voofacil.models import PriceSnapshot, utcnow
-# NOTA: módulo criado por outro agente em paralelo (contrato combinado
-# previamente) — pode não existir ainda neste ambiente enquanto os dois
-# trabalham ao mesmo tempo; a integração final é verificada depois.
+from voofacil.models import PriceSnapshot, TipoWatch, utcnow
 from voofacil.engine.agendamento import (  # noqa: E402
     alternar_ativo as alternar_ativo_horario,
     atualizar_horario,
@@ -73,11 +71,12 @@ _silenciar_log_de_url()
 
 
 @st.cache_resource
-def _inicializar_banco():
+def _inicializar_banco(versao_schema: int):
+    # A revisão faz parte da chave do cache do Streamlit.
     init_db()
 
 
-_inicializar_banco()
+_inicializar_banco(VERSAO_SCHEMA)
 
 
 def _grafico_historico(session, watch) -> go.Figure:
@@ -1291,33 +1290,19 @@ _TITULOS_TIPO_HORARIO = {
 _OFFSET_UTC_PARA_BRT_HORAS = 3
 
 
-def _texto_ultima_execucao(ultima_execucao: datetime | None) -> str:
-    """Formata `HorarioAgendado.ultima_execucao` (UTC) para leitura em BRT.
-
-    É o carimbo da execução REAL (quando o worker de fato varreu por causa
-    daquele horário) — é olhando para ele que o usuário confirma, com os
-    próprios olhos, que a automação está viva. `None` = nunca rodou.
-
-    O SQLite devolve datetime NAIVE mesmo em coluna `DateTime(timezone=True)`;
-    como tudo que o worker grava está em UTC, um valor sem tzinfo é assumido
-    como UTC (mesmo tratamento de `agendamento._como_utc_aware`).
-    """
+def _texto_ultima_execucao(ultima_execucao: datetime | None, atividade: str = "execução") -> str:
+    """Formata um registro do worker (UTC) para leitura em Brasília."""
     if ultima_execucao is None:
-        return "⏳ ainda não rodou"
+        return f"Sem {atividade} registrada"
     if ultima_execucao.tzinfo is None:
         em_utc = ultima_execucao.replace(tzinfo=timezone.utc)
     else:
         em_utc = ultima_execucao.astimezone(timezone.utc)
     em_brt = em_utc - timedelta(hours=_OFFSET_UTC_PARA_BRT_HORAS)
-    return f"✅ última: {em_brt:%d/%m %H:%M}"
+    return f"Última {atividade} em {em_brt:%d/%m %H:%M}"
 
 
 def _secao_horarios(session, tipo: str) -> None:
-    """Lista/edita/exclui/adiciona horários de um `tipo` (VARREDURA ou EXPLORE).
-
-    Usa `voofacil.engine.agendamento` (contrato combinado com o outro agente)
-    para toda a lógica — este bloco é só UI, igual ao resto do arquivo.
-    """
     st.markdown(f"#### {_TITULOS_TIPO_HORARIO.get(tipo, tipo)}")
 
     horarios = listar_horarios(session, tipo, incluir_inativos=True)
@@ -1337,15 +1322,14 @@ def _secao_horarios(session, tipo: str) -> None:
                 "Minuto", min_value=0, max_value=59, value=int(h.minuto), step=1,
                 key=f"edit_minuto_{tipo}_{h.id}",
             )
-            if c3.button("✅", key=f"confirmar_edit_{tipo}_{h.id}"):
-                try:
-                    atualizar_horario(session, h.id, int(nova_hora), int(novo_minuto))
-                except ValueError as e:
-                    st.error(str(e))
-                else:
+            if c3.button("Salvar", key=f"confirmar_edit_{tipo}_{h.id}"):
+                resultado = _escrita_protegida(
+                    "salvar o horário", atualizar_horario, session, h.id, int(nova_hora), int(novo_minuto),
+                )
+                if resultado is not FALHA_ESCRITA:
                     st.session_state.agendamento_editando = None
                     st.rerun()
-            if c4.button("❌", key=f"cancelar_edit_{tipo}_{h.id}"):
+            if c4.button("Cancelar", key=f"cancelar_edit_{tipo}_{h.id}"):
                 st.session_state.agendamento_editando = None
                 st.rerun()
         else:
@@ -1356,16 +1340,16 @@ def _secao_horarios(session, tipo: str) -> None:
             c1.markdown(
                 f"**{h.hora:02d}:{h.minuto:02d}**" + ("" if h.ativo else " 🔴 pausado")
             )
-            c1.caption(_texto_ultima_execucao(h.ultima_execucao))
-            if c2.button("✏️", key=f"editar_horario_{tipo}_{h.id}"):
+            c1.caption(_texto_ultima_execucao(h.ultima_execucao_confirmada))
+            if c2.button("✏️", help="Editar horário", key=f"editar_horario_{tipo}_{h.id}"):
                 st.session_state.agendamento_editando = (tipo, h.id)
                 st.rerun()
-            if c3.button("⏸️" if h.ativo else "▶️", key=f"toggle_horario_{tipo}_{h.id}"):
-                alternar_ativo_horario(session, h.id)
-                st.rerun()
-            if c4.button("🗑️", key=f"del_horario_{tipo}_{h.id}"):
-                excluir_horario(session, h.id)
-                st.rerun()
+            if c3.button("⏸️" if h.ativo else "▶️", help="Pausar ou reativar", key=f"toggle_horario_{tipo}_{h.id}"):
+                if _escrita_protegida("alterar o horário", alternar_ativo_horario, session, h.id) is not FALHA_ESCRITA:
+                    st.rerun()
+            if c4.button("🗑️", help="Excluir horário", key=f"del_horario_{tipo}_{h.id}"):
+                if _escrita_protegida("excluir o horário", excluir_horario, session, h.id) is not FALHA_ESCRITA:
+                    st.rerun()
 
     st.markdown("**Adicionar horário**")
     with st.form(f"novo_horario_{tipo}", clear_on_submit=True):
@@ -1377,37 +1361,52 @@ def _secao_horarios(session, tipo: str) -> None:
             "Minuto", min_value=0, max_value=59, value=0, step=1, key=f"add_minuto_{tipo}",
         )
         if cc.form_submit_button("Adicionar horário", width="stretch"):
-            try:
-                criar_horario(session, tipo, int(hora_nova), int(minuto_novo))
-            except ValueError as e:
-                st.error(str(e))
-            else:
-                st.success("Horário adicionado!")
+            resultado = _escrita_protegida(
+                "adicionar o horário", criar_horario, session, tipo, int(hora_nova), int(minuto_novo),
+            )
+            if resultado is not FALHA_ESCRITA:
                 st.rerun()
 
 
 def aba_agendamento(session):
-    st.subheader("Horários de varredura")
+    st.subheader("Agendamento das consultas")
     st.caption(
-        "⏰ O horário que você configura aqui é um **\"não antes de\"**, não uma "
-        "promessa de pontualidade: a varredura roda no PRIMEIRO disparo do "
-        "worker DEPOIS do horário. Na nuvem quem dispara é o GitHub Actions, "
-        "que descarta boa parte dos agendamentos de alta frequência — medimos "
-        "de 4 a 7 execuções por dia, não as 96 que o cron pede — então "
-        "o atraso pode ir de minutos a algumas horas. Nenhum horário é perdido: "
-        "quando o worker finalmente acorda, ele roda o que ficou para trás "
-        "(no máximo uma vez por horário por dia). O carimbo \"última\" de cada "
-        "horário abaixo mostra quando ele DE FATO rodou — é por ali que você "
-        "confirma que a automação está viva."
+        "Horário de Brasília. As consultas rodam na nuvem com o painel fechado. "
+        "O GitHub Actions pode atrasar. Se vários horários estiverem pendentes, uma rodada atende todos eles."
     )
+    st.subheader("Por monitoramento")
+    if mensagem := st.session_state.pop("agendamento_mensagem", None):
+        st.success(mensagem)
+    watches = listar_watches(session)
+    if not watches:
+        st.info("Nenhum monitoramento cadastrado.")
+    for watch in watches:
+        if not watch.ativo:
+            horarios = "Pausado"
+        elif watch.horarios_proprios:
+            horarios = watch.horarios_proprios.replace(",", " e ")
+        else:
+            horarios = "Usa a varredura geral"
+        with st.expander(f"#{watch.id} {watch.nome} · {horarios}"):
+            st.caption(_texto_ultima_execucao(watch.ultima_consulta, "consulta"))
+            if watch.tipo == TipoWatch.ROTA.value:
+                with st.form(f"agendamento_watch_{watch.id}"):
+                    valor = st.text_input(
+                        "Horários próprios", value=watch.horarios_proprios or "",
+                        placeholder="08:00, 19:00", max_chars=24,
+                        help="Use até dois horários no formato HH:MM. Em branco, usa a varredura geral.",
+                    )
+                    if st.form_submit_button("Salvar horários"):
+                        resultado = _escrita_protegida(
+                            "salvar os horários", atualizar_horarios_watch, session, watch.id, valor,
+                        )
+                        if resultado is None:
+                            st.error("Monitoramento não encontrado.")
+                        elif resultado is not FALHA_ESCRITA:
+                            st.session_state.agendamento_mensagem = "Horários salvos."
+                            st.rerun()
 
-    # O worker roda em outro processo/máquina e a sessão do painel sobrevive
-    # entre reruns no st.session_state — sem expirar, o SQLAlchemy serviria o
-    # `ultima_execucao` que já estava na identity map (ele não sobrescreve
-    # atributo já carregado) e o carimbo abaixo nasceria velho. Só afeta
-    # exibição; as demais abas já renderizaram neste ponto.
-    session.expire_all()
-
+    st.subheader("Horários gerais")
     col1, col2 = st.columns(2)
     with col1:
         _secao_horarios(session, "VARREDURA")

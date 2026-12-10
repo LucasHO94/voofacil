@@ -5,7 +5,7 @@ um `import` de verdade já dispararia efeitos colaterais (init_db, criação de
 sessão, widgets fora do contexto de execução do Streamlit). Por isso os
 testes daqui são TEXTUAIS/AST: leem o código-fonte, garantem que ele compila
 e que a integração esperada com `voofacil.engine.agendamento` (e com o campo
-`HorarioAgendado.ultima_execucao`) está de fato presente.
+`HorarioAgendado.ultima_execucao_confirmada`) está de fato presente.
 
 Para as funções PURAS do painel (as que não tocam em `st`), vamos um passo
 além: extraímos só aquele nó da AST, compilamos isoladamente e exercitamos de
@@ -119,11 +119,12 @@ def test_painel_semeia_horarios_padrao_uma_vez_por_sessao():
 # --------------------------------------------------------------------------
 
 def test_secao_horarios_le_ultima_execucao_e_formata():
-    """A listagem de horários tem que ler `h.ultima_execucao` e passar pelo
+    """A listagem tem que ler `h.ultima_execucao_confirmada` e passar pelo
     formatador — é o que prova ao usuário que a automação voltou a rodar."""
     secao = _funcao("_secao_horarios")
     atributos = {n.attr for n in ast.walk(secao) if isinstance(n, ast.Attribute)}
-    assert "ultima_execucao" in atributos, "aba não lê HorarioAgendado.ultima_execucao"
+    assert "ultima_execucao_confirmada" in atributos
+    assert "ultima_execucao" not in atributos
 
     chamadas = {
         n.func.id
@@ -135,7 +136,7 @@ def test_secao_horarios_le_ultima_execucao_e_formata():
 
 def test_texto_ultima_execucao_avisa_quando_nunca_rodou():
     formatar = _carregar_funcao_isolada("_texto_ultima_execucao")
-    assert "ainda não rodou" in formatar(None)
+    assert "Sem execução registrada" in formatar(None)
 
 
 def test_texto_ultima_execucao_converte_utc_para_brt():
@@ -179,8 +180,8 @@ def test_painel_nao_promete_mais_execucao_a_cada_15_minutos():
 def test_painel_explica_o_modelo_catch_up_na_aba():
     fonte = _fonte()
     assert "GitHub Actions" in fonte
-    assert "não antes de" in fonte, "falta explicar que o horário é um 'não antes de'"
-    assert re.search(r"4 a 7", fonte), "falta o número real de execuções por dia"
+    assert "O GitHub Actions pode atrasar" in fonte
+    assert "uma rodada atende todos eles" in fonte
 
 
 # ==========================================================================

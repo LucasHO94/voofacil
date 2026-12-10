@@ -94,6 +94,23 @@ def _horarios_proprios(valor: str | None) -> str | None:
     return ",".join(f"{hora:02d}:{minuto:02d}" for hora, minuto in sorted(set(horarios)))
 
 
+def _definir_horarios_watch(watch: Watch, horarios: str | None) -> None:
+    if horarios and watch.tipo != TipoWatch.ROTA.value:
+        raise ValueError("Use horários próprios em um monitoramento de rota específica.")
+    if watch.horarios_proprios != horarios:
+        watch.horarios_proprios = horarios
+        watch.horarios_alterados_em = utcnow()
+
+
+def atualizar_horarios_watch(session, watch_id: int, valor: str | None) -> Watch | None:
+    watch = session.get(Watch, watch_id)
+    if watch is None:
+        return None
+    _definir_horarios_watch(watch, _horarios_proprios(valor))
+    _commit_seguro(session)
+    return watch
+
+
 def _validar_preferencia(preferencia: PreferenciasVoo | None, *, tipo: str, ida_volta: bool) -> str | None:
     if preferencia is None or preferencia == PreferenciasVoo():
         return None
@@ -473,12 +490,12 @@ def atualizar_watch(
             ("canal_alerta", novo_canal),
             ("destinatario_alerta", novo_destino_alerta),
             ("preferencia_voo_json", nova_preferencia),
-            ("horarios_proprios", novos_horarios),
             ("ativo", ativo),
         ):
             if valor is not MANTER:
                 setattr(w, campo, valor)
 
+        _definir_horarios_watch(w, novos_horarios)
         session.commit()
     except Exception:
         session.rollback()

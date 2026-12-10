@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text, update
 
 from voofacil.config import settings
 from voofacil.models import ConfiguracaoAgendamento, HorarioAgendado, TipoHorario, Watch
@@ -139,9 +139,12 @@ def atualizar_horario(session, horario_id: int, hora: int, minuto: int) -> Horar
     h = session.get(HorarioAgendado, horario_id)
     if h is None:
         raise ValueError(f"HorarioAgendado {horario_id!r} não encontrado")
+    if (h.hora, h.minuto) == (hora, minuto):
+        return h
     h.hora = hora
     h.minuto = minuto
     h.ultima_execucao = datetime.now(timezone.utc)
+    h.ultima_execucao_confirmada = None
     session.commit()
     return h
 
@@ -158,6 +161,8 @@ def alternar_ativo(session, horario_id: int) -> HorarioAgendado:
     if h is None:
         raise ValueError(f"HorarioAgendado {horario_id!r} não encontrado")
     h.ativo = not h.ativo
+    if h.ativo:
+        h.ultima_execucao = datetime.now(timezone.utc)
     session.commit()
     return h
 
@@ -195,17 +200,23 @@ def garantir_horarios_padrao(session) -> None:
 def consulta_propria_devida(watch: Watch, agora: datetime) -> bool:
     if not watch.horarios_proprios:
         return False
-    if watch.ultima_consulta is None:
+    ultimos_eventos = [
+        _como_utc_aware(dt) for dt in (watch.ultima_consulta, watch.horarios_alterados_em)
+        if dt is not None
+    ]
+    if not ultimos_eventos:
         return True
-    ultima = _como_utc_aware(watch.ultima_consulta)
+    referencia = max(ultimos_eventos)
     agora = _como_utc_aware(agora)
     ocorrencia = max(
         _ocorrencia_mais_recente_utc(hora, minuto, agora)
         for hora, minuto in parse_horarios(watch.horarios_proprios)
     )
-    return ocorrencia > ultima or (
+    return ocorrencia > referencia or (
         watch.ultima_consulta_status == "FALHA"
-        and agora - ultima >= timedelta(minutes=45)
+        and watch.ultima_consulta is not None
+        and _como_utc_aware(watch.ultima_consulta) == referencia
+        and agora - referencia >= timedelta(minutes=45)
     )
 
 
@@ -256,12 +267,16 @@ def marcar_executados(
         agora_utc = datetime.now(timezone.utc)
     agora_utc = _como_utc_aware(agora_utc)
 
-    for h in horarios:
-        h.ultima_execucao = agora_utc
-        # Reanexa objetos que venham de uma sessão já fechada (o worker lê os
-        # horários numa sessão e pode gravar em outra); em objeto já presente
-        # nesta sessão, `add` é no-op.
-        session.add(h)
+    session.execute(
+        update(HorarioAgendado)
+        .where(
+            HorarioAgendado.id.in_([h.id for h in horarios]),
+            HorarioAgendado.ativo,
+            or_(HorarioAgendado.ultima_execucao.is_(None), HorarioAgendado.ultima_execucao <= agora_utc),
+        )
+        .values(ultima_execucao=agora_utc, ultima_execucao_confirmada=agora_utc)
+        .execution_options(synchronize_session="fetch")
+    )
     session.commit()
 
 

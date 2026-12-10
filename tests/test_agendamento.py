@@ -15,7 +15,7 @@ datetimes EXPLÍCITOS, nunca datetime.now() — são o poll muito atrasado
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -23,6 +23,7 @@ from voofacil.config import settings
 from voofacil.engine.agendamento import (
     alternar_ativo,
     atualizar_horario,
+    consulta_propria_devida,
     criar_horario,
     deve_rodar_agora,
     excluir_horario,
@@ -31,7 +32,8 @@ from voofacil.engine.agendamento import (
     listar_horarios,
     marcar_executados,
 )
-from voofacil.models import HorarioAgendado
+from voofacil.engine.queries import atualizar_horarios_watch, criar_watch_rota
+from voofacil.models import HorarioAgendado, Watch
 from voofacil.schedule_utils import parse_horarios
 
 
@@ -317,6 +319,7 @@ def test_marcar_executados_grava_persiste_e_encerra_a_pendencia(session):
     do_banco = session.get(HorarioAgendado, h.id)
     assert do_banco.ultima_execucao is not None
     assert _aware(do_banco.ultima_execucao) == agora
+    assert _aware(do_banco.ultima_execucao_confirmada) == agora
 
     # e deixou de estar devido, inclusive num poll posterior do mesmo dia
     assert horarios_devidos(session, "VARREDURA", agora) == []
@@ -380,7 +383,36 @@ def test_atualizar_horario_recarimba_e_nao_dispara_na_hora(session):
     ocorrência de hoje (07:00) já passou."""
     h = criar_horario(session, "VARREDURA", 6, 0)
     _com_ultima_execucao(session, h, _utc_de_brt(24, 6, 1))
+    marcar_executados(session, [h], _utc_de_brt(24, 6, 1))
 
     atualizar_horario(session, h.id, 7, 0)
 
     assert horarios_devidos(session, "VARREDURA", _utc_de_brt(24, 9, 0)) == []
+    assert h.ultima_execucao_confirmada is None
+
+    marcar_executados(session, [h], _utc_de_brt(24, 6, 1))
+    assert h.ultima_execucao_confirmada is None
+
+
+def test_editar_horarios_proprios_vale_a_partir_da_proxima_ocorrencia(session, monkeypatch):
+    watch = criar_watch_rota(
+        session, "GIG-POA", "GIG", "POA", date(2027, 4, 7), date(2027, 4, 7), None,
+        horarios_proprios="08:00,19:00",
+    )
+    watch.ultima_consulta = _utc_de_brt(24, 8, 15)
+    watch.ultima_consulta_status = "FALHA"
+    session.commit()
+    monkeypatch.setattr("voofacil.engine.queries.utcnow", lambda: _utc_de_brt(24, 14, 0))
+
+    atualizar_horarios_watch(session, watch.id, " 20:00, 13:00 ")
+    session.expire_all()
+    atualizado = session.get(Watch, watch.id)
+
+    assert atualizado.horarios_proprios == "13:00,20:00"
+    assert _aware(atualizado.ultima_consulta) == _utc_de_brt(24, 8, 15)
+    assert not consulta_propria_devida(atualizado, _utc_de_brt(24, 14, 1))
+    assert consulta_propria_devida(atualizado, _utc_de_brt(24, 20, 1))
+
+    atualizar_horarios_watch(session, watch.id, "")
+    assert atualizado.horarios_proprios is None
+    assert not consulta_propria_devida(atualizado, _utc_de_brt(24, 20, 1))

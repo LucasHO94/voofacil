@@ -7,7 +7,7 @@ credencial: da URL só mostra esquema, host e nome do banco (nunca usuário/senh
 Uso:
     python -m scripts.diagnostico_agendamento
 
-O que ele prova, olhando o carimbo `ultima_execucao` de cada horário:
+O que ele indica, olhando `ultima_execucao_confirmada` de cada horário:
 - se estiver TUDO "nunca executou" ou com dias de atraso => o worker (GitHub
   Actions) NÃO está rodando/gravando NESTE banco => problema OPERACIONAL
   (Actions desativado, falhando, ou escrevendo em outro banco/SQLite efêmero);
@@ -58,7 +58,7 @@ def main() -> None:
         print("     secret DATABASE_URL NÃO está setado lá e o worker grava num")
         print("     banco efêmero destruído a cada run — o Neon nunca recebe nada.")
     print(f"scan_dias_semana ...: {settings.scan_dias_semana!r}")
-    print(f"poll (min) .........: {settings.agendamento_poll_minutos}")
+    print(f"poll local (min) ...: {settings.agendamento_poll_minutos}")
 
     try:
         init_db()
@@ -86,7 +86,8 @@ def main() -> None:
                 print("  (nenhum cadastrado — a tabela está vazia p/ este tipo)")
             for h in horarios:
                 flag = "" if h.ativo else "  🔴 PAUSADO (worker ignora)"
-                print(f"  {h.hora:02d}:{h.minuto:02d} BRT | última: {_brt(h.ultima_execucao)}{flag}")
+                realizada = _brt(h.ultima_execucao_confirmada) if h.ultima_execucao_confirmada else "sem execução registrada"
+                print(f"  {h.hora:02d}:{h.minuto:02d} BRT | última: {realizada}{flag}")
             devidos = horarios_devidos(s, tipo, agora)
             if devidos:
                 rot = ", ".join(f"{h.hora:02d}:{h.minuto:02d}" for h in devidos)
@@ -101,6 +102,10 @@ def main() -> None:
         if not n_watches:
             print("  ⚠️  Sem watch ativo: a varredura roda, marca o horário como")
             print("     executado, mas não coleta nada — parece 'morto' sem estar.")
+
+        for w in s.scalars(select(Watch).where(Watch.ativo, Watch.horarios_proprios.is_not(None))):
+            status = w.ultima_consulta_status or "SEM CONSULTA REGISTRADA"
+            print(f"Watch {w.id}: {w.horarios_proprios} BRT | última: {_brt(w.ultima_consulta)} | {status}")
 
         ultimo = s.scalar(select(func.max(PriceSnapshot.coletado_em)))
         n_snaps = s.scalar(select(func.count()).select_from(PriceSnapshot))
