@@ -30,7 +30,7 @@ else:
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-VERSAO_SCHEMA = 3
+VERSAO_SCHEMA = 4
 
 
 def init_db() -> None:
@@ -77,6 +77,7 @@ def _migrar_colunas_novas(conn) -> None:
             ("destinatario_alerta", "VARCHAR(254)"),
             ("preferencia_voo_json", "TEXT"),
             ("horarios_proprios", "VARCHAR(80)"),
+            ("horarios_alterados_em", timestamp_tz),
             ("ultima_consulta", timestamp_tz),
             ("ultima_consulta_status", "VARCHAR(24)"),
         ],
@@ -91,6 +92,7 @@ def _migrar_colunas_novas(conn) -> None:
         "horario_agendado": [
             # Modelo catch-up do agendamento (ver voofacil/engine/agendamento.py).
             ("ultima_execucao", timestamp_tz),
+            ("ultima_execucao_confirmada", timestamp_tz),
         ],
     }
 
