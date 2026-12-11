@@ -178,7 +178,7 @@ def deduplicar_candidatos(
 
 def executar_varredura(
     session, providers: list[Provider], *, ids: set[int] | None = None,
-    incluir_proprios: bool = True, agora: datetime | None = None,
+    incluir_proprios: bool = True, agora: datetime | None = None, automatica: bool = False,
 ) -> ResultadoVarredura:
     """Executa buscas e registra o resultado de cada monitoramento na mesma sessão."""
     agora = agora or datetime.now(timezone.utc)
@@ -220,7 +220,7 @@ def executar_varredura(
                     continue
                 falhou |= status == "FALHA"
                 quotes = [q for q in quotes if atende_criterios(watch, q)]
-                novos = persistir_quotes(session, watch, quotes)
+                novos = persistir_quotes(session, watch, quotes, automatica=automatica)
                 total += len(novos)
                 for snap in novos:
                     candidato = avaliar_snapshot(session, watch, snap)
@@ -234,6 +234,9 @@ def executar_varredura(
             status = "SEM_OFERTA"
         watch.ultima_consulta = agora
         watch.ultima_consulta_status = status
+        if automatica:
+            watch.ultima_consulta_automatica = agora
+            watch.ultima_consulta_automatica_status = status
         resultado.snapshots_por_watch[watch.id] = total
         resultado.status_por_watch[watch.id] = status
         log.info("Watch %s: %s (%s cotações)", watch.id, status, total)
@@ -264,19 +267,19 @@ def _providers_padrao(
 
 
 def job_varredura() -> bool:
-    return _job_varredura(incluir_proprios=False)
+    return _job_varredura(incluir_proprios=False, automatica=True)
 
 
 def rodar_varredura(
     session, *, ids: set[int] | None = None,
-    incluir_proprios: bool = True, agora: datetime | None = None,
+    incluir_proprios: bool = True, agora: datetime | None = None, automatica: bool = False,
 ) -> tuple[ResultadoVarredura, int]:
     if session.get_bind().dialect.name == "postgresql":
         if not session.scalar(text("SELECT pg_try_advisory_xact_lock(635941027)")):
             raise RuntimeError("Já existe uma varredura em andamento.")
     resultado = executar_varredura(
         session, _providers_padrao(session, incluir_prioritario=incluir_proprios or ids is not None),
-        ids=ids, incluir_proprios=incluir_proprios, agora=agora,
+        ids=ids, incluir_proprios=incluir_proprios, agora=agora, automatica=automatica,
     )
     confirmados = confirmar_candidatos(session, resultado.candidatos)
     enviados = despachar(session, confirmados)
@@ -286,12 +289,12 @@ def rodar_varredura(
 
 def _job_varredura(
     *, ids: set[int] | None = None, incluir_proprios: bool = True,
-    agora: datetime | None = None,
+    agora: datetime | None = None, automatica: bool = False,
 ) -> bool:
     with SessionLocal() as session:
         try:
             resultado, enviados = rodar_varredura(
-                session, ids=ids, incluir_proprios=incluir_proprios, agora=agora,
+                session, ids=ids, incluir_proprios=incluir_proprios, agora=agora, automatica=automatica,
             )
             log.info("Varredura: %s cotações; %s alertas", sum(resultado.snapshots_por_watch.values()), enviados)
             return "FALHA" not in resultado.status_por_watch.values()
@@ -533,7 +536,8 @@ def job_auto(agora_utc: datetime | None = None) -> bool:
 
     sucesso = True
     if ids_proprios:
-        sucesso = _job_varredura(ids=ids_proprios, agora=agora_utc)
+        log.info("Consultas com horário próprio pendentes: %s", sorted(ids_proprios))
+        sucesso = _job_varredura(ids=ids_proprios, agora=agora_utc, automatica=True)
     if ids_varredura:
         log.info("Varredura devida — recuperando horário(s) %s (BRT)", rotulos_varredura)
         if job_varredura():                                   # só carimba se CONCLUIU

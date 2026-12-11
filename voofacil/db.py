@@ -30,7 +30,7 @@ else:
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-VERSAO_SCHEMA = 4
+VERSAO_SCHEMA = 5
 
 
 def init_db() -> None:
@@ -80,6 +80,8 @@ def _migrar_colunas_novas(conn) -> None:
             ("horarios_alterados_em", timestamp_tz),
             ("ultima_consulta", timestamp_tz),
             ("ultima_consulta_status", "VARCHAR(24)"),
+            ("ultima_consulta_automatica", timestamp_tz),
+            ("ultima_consulta_automatica_status", "VARCHAR(24)"),
         ],
         "price_snapshot": [
             ("preco_total", "NUMERIC(12,2)"),
@@ -87,6 +89,7 @@ def _migrar_colunas_novas(conn) -> None:
             ("origem_volta_iata", "VARCHAR(3)"),
             ("trechos_json", "TEXT"),
             ("categoria", "VARCHAR(12)"),
+            ("consulta_automatica", "BOOLEAN"),
         ],
         "alerta": [("preco_total", "NUMERIC(12,2)")],
         "horario_agendado": [

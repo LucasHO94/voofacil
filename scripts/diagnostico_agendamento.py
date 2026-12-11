@@ -104,8 +104,8 @@ def main() -> None:
             print("     executado, mas não coleta nada — parece 'morto' sem estar.")
 
         for w in s.scalars(select(Watch).where(Watch.ativo, Watch.horarios_proprios.is_not(None))):
-            status = w.ultima_consulta_status or "SEM CONSULTA REGISTRADA"
-            print(f"Watch {w.id}: {w.horarios_proprios} BRT | última: {_brt(w.ultima_consulta)} | {status}")
+            status = w.ultima_consulta_automatica_status or "SEM CONSULTA AUTOMÁTICA REGISTRADA"
+            print(f"Watch {w.id}: {w.horarios_proprios} BRT | última automática: {_brt(w.ultima_consulta_automatica)} | {status}")
 
         ultimo = s.scalar(select(func.max(PriceSnapshot.coletado_em)))
         n_snaps = s.scalar(select(func.count()).select_from(PriceSnapshot))

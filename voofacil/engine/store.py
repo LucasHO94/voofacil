@@ -7,7 +7,9 @@ from voofacil.models import PriceSnapshot, Watch
 from voofacil.schemas import PriceQuote
 
 
-def persistir_quotes(session, watch: Watch, quotes: list[PriceQuote]) -> list[PriceSnapshot]:
+def persistir_quotes(
+    session, watch: Watch, quotes: list[PriceQuote], *, automatica: bool | None = None,
+) -> list[PriceSnapshot]:
     """Grava as cotações de uma varredura como snapshots (série temporal).
 
     Cada observação é registrada — mesmo preço repetido é amostra legítima da
@@ -32,6 +34,7 @@ def persistir_quotes(session, watch: Watch, quotes: list[PriceQuote]) -> list[Pr
             escalas=q.escalas,
             fonte=q.fonte,
             deep_link=q.deep_link,
+            consulta_automatica=automatica,
             expires_at=q.expires_at,
         )
         session.add(snap)

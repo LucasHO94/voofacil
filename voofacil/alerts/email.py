@@ -20,7 +20,7 @@ def _html_email(msg: Mensagem) -> str:
             f'<p><a href="{escape(msg.deep_link, quote=True)}" '
             'style="background:#0a7cff;color:#fff;padding:10px 18px;'
             'border-radius:6px;text-decoration:none;display:inline-block">'
-            "🛒 Ver oferta / comprar</a></p>"
+            "Ver oferta e opções de compra</a></p>"
         )
     return (
         '<div style="font-family:sans-serif;max-width:520px">'

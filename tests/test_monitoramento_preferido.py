@@ -79,9 +79,12 @@ def test_horario_proprio_as_oito_e_dezenove_e_retentativa(session):
     assert consulta_propria_devida(watch, inicio)
     watch.ultima_consulta = inicio
     watch.ultima_consulta_status = "COTADO"
+    assert consulta_propria_devida(watch, inicio)
+    watch.ultima_consulta_automatica = inicio
+    watch.ultima_consulta_automatica_status = "COTADO"
     assert not consulta_propria_devida(watch, inicio + timedelta(hours=4))
     assert consulta_propria_devida(watch, inicio.replace(hour=22))
-    watch.ultima_consulta_status = "FALHA"
+    watch.ultima_consulta_automatica_status = "FALHA"
     assert not consulta_propria_devida(watch, inicio + timedelta(minutes=44))
     assert consulta_propria_devida(watch, inicio + timedelta(minutes=45))
 
