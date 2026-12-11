@@ -49,9 +49,11 @@ from voofacil.engine.viabilidade import (
     noites_implicitas_do_watch,
 )
 from voofacil.models import PriceSnapshot, TipoWatch, utcnow
+from voofacil.ofertas import link_da_oferta
 from voofacil.engine.agendamento import (  # noqa: E402
     alternar_ativo as alternar_ativo_horario,
     atualizar_horario,
+    consulta_propria_devida,
     criar_horario,
     excluir_horario,
     garantir_horarios_padrao,
@@ -85,6 +87,7 @@ def _grafico_historico(session, watch) -> go.Figure:
         fig.update_layout(title="Sem histórico ainda — rode uma varredura")
         return fig
 
+    modos = {True: "Agendador", False: "Manual", None: "Sem registro de origem"}
     for destino in sorted({s.destino for s in snapshots}):
         pontos = [s for s in snapshots if s.destino == destino]
         fig.add_trace(go.Scatter(
@@ -92,6 +95,8 @@ def _grafico_historico(session, watch) -> go.Figure:
             y=[float(p.preco) for p in pontos],
             mode="lines+markers",
             name=destino,
+            customdata=[modos[p.consulta_automatica] for p in pontos],
+            hovertemplate="%{x|%d/%m %H:%M}<br>R$ %{y:,.2f}<br>%{customdata}<extra>%{fullData.name}</extra>",
         ))
 
     base = baseline_rota(session, watch.origem_iata, snapshots[-1].destino)
@@ -114,7 +119,7 @@ def _grafico_historico(session, watch) -> go.Figure:
 
     fig.update_layout(
         title=f"{watch.origem_iata} → {'/'.join(watch.destinos) if watch.tipo == 'REGIAO' else watch.destino_iata}",
-        yaxis_title="Preço (R$)",
+        yaxis_title="Preço por viajante (R$)",
         separators=",.",
         height=420,
         legend_title="Destino",
@@ -880,9 +885,14 @@ def aba_watches(session):
             select(PriceSnapshot).where(PriceSnapshot.watch_id == w.id)
             .order_by(PriceSnapshot.coletado_em.desc()).limit(1)
         )
-        if ultima and ultima.preco_total is not None:
-            selo = {"FAVORITO": " · favorito", "ALTERNATIVA": " · alternativa"}.get(ultima.categoria, "")
-            st.caption(f"Último total cotado: {fmt_brl(ultima.preco_total)}{selo}")
+        if ultima:
+            preco, acao = st.columns([3, 2], vertical_alignment="center")
+            if ultima.preco_total is not None:
+                selo = {"FAVORITO": " · favorito", "ALTERNATIVA": " · alternativa"}.get(ultima.categoria, "")
+                preco.caption(f"Último total cotado: {fmt_brl(ultima.preco_total)}{selo}")
+            else:
+                preco.caption(f"Último valor cotado: {fmt_brl(ultima.preco)} por viajante")
+            acao.link_button("Ver oferta", link_da_oferta(ultima))
 
         # CRITÉRIOS (D8): cada critério configurável, com travessão quando vazio.
         with st.expander("Critérios deste monitoramento"):
@@ -1388,6 +1398,9 @@ def aba_agendamento(session):
             horarios = "Usa a varredura geral"
         with st.expander(f"#{watch.id} {watch.nome} · {horarios}"):
             st.caption(_texto_ultima_execucao(watch.ultima_consulta, "consulta"))
+            st.caption(_texto_ultima_execucao(watch.ultima_consulta_automatica, "consulta automática"))
+            if watch.ativo and consulta_propria_devida(watch, utcnow()):
+                st.info("Consulta automática pendente. A busca será retomada no próximo disparo.")
             if watch.tipo == TipoWatch.ROTA.value:
                 with st.form(f"agendamento_watch_{watch.id}"):
                     valor = st.text_input(

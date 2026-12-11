@@ -194,6 +194,9 @@ exemplo `08:00,19:00`. Em **Agendamento → Por monitoramento**, você pode edit
 esses horários e conferir quando ocorreu a última consulta. Apague os horários
 próprios para voltar a usar a varredura geral. **Horários gerais** mostra os
 horários ativos ou pausados e as últimas execuções registradas pelo worker.
+**Agendamento** também registra a última consulta automática separadamente.
+Uma varredura manual preserva os horários pendentes. Em **Histórico**, passe
+o cursor por uma cotação para ver se veio do agendador ou de uma busca manual.
 O worker recupera o horário mais recente no próximo
 disparo da infraestrutura. Cada rota com horários próprios pode usar até
 quatro buscas diárias e 150 no mês, sujeitas ao teto global da SerpApi.
@@ -214,6 +217,10 @@ de uma cotação com a composição cadastrada. A Travelpayouts pode contribuir
 com o histórico, mas a sua tarifa individual do cache não dispara alertas
 de grupo. Depois de uma entrega bem-sucedida, a mesma viagem só gera novo aviso
 no mesmo canal com uma oferta mais barata.
+
+Use **Ver oferta** junto à última cotação para abrir a busca do provedor.
+O alerta por e-mail inclui o mesmo tipo de link, com os horários e números de
+voo quando informados pelo provedor. O valor atual aparece na página da oferta.
 
 O detector de oportunidades também mantém as regras de análise do histórico.
 Camadas avaliadas em ordem (a primeira que disparar vence):

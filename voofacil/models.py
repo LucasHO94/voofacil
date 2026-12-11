@@ -111,6 +111,8 @@ class Watch(Base):
     horarios_alterados_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ultima_consulta: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ultima_consulta_status: Mapped[str | None] = mapped_column(String(24))
+    ultima_consulta_automatica: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ultima_consulta_automatica_status: Mapped[str | None] = mapped_column(String(24))
     ativo: Mapped[bool] = mapped_column(Boolean, default=True)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -222,6 +224,7 @@ class PriceSnapshot(Base):
     escalas: Mapped[int | None]
     fonte: Mapped[str] = mapped_column(String(10))
     deep_link: Mapped[str | None] = mapped_column(Text)               # URL de compra/busca
+    consulta_automatica: Mapped[bool | None] = mapped_column(Boolean)  # NULL em registros antigos
     coletado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

@@ -6,6 +6,7 @@ from decimal import Decimal
 from html import escape
 
 from voofacil.models import Gatilho, Watch
+from voofacil.ofertas import link_da_oferta
 from voofacil.schemas import Candidato
 
 ROTULO_GATILHO = {
@@ -89,4 +90,4 @@ def montar_mensagem(candidato: Candidato, watch: Watch) -> Mensagem:
     linhas.append(f"🔎 Monitoramento: {escape(watch.nome)}")
 
     assunto = f"✈️ {q.origem}→{q.destino} {fmt_brl(q.preco)} — {candidato.gatilho}"
-    return Mensagem(assunto=assunto, html="\n".join(linhas), deep_link=q.deep_link)
+    return Mensagem(assunto=assunto, html="\n".join(linhas), deep_link=link_da_oferta(q))

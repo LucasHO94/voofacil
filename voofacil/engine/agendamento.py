@@ -200,8 +200,9 @@ def garantir_horarios_padrao(session) -> None:
 def consulta_propria_devida(watch: Watch, agora: datetime) -> bool:
     if not watch.horarios_proprios:
         return False
+    ultima_auto = watch.ultima_consulta_automatica
     ultimos_eventos = [
-        _como_utc_aware(dt) for dt in (watch.ultima_consulta, watch.horarios_alterados_em)
+        _como_utc_aware(dt) for dt in (ultima_auto, watch.horarios_alterados_em)
         if dt is not None
     ]
     if not ultimos_eventos:
@@ -213,9 +214,9 @@ def consulta_propria_devida(watch: Watch, agora: datetime) -> bool:
         for hora, minuto in parse_horarios(watch.horarios_proprios)
     )
     return ocorrencia > referencia or (
-        watch.ultima_consulta_status == "FALHA"
-        and watch.ultima_consulta is not None
-        and _como_utc_aware(watch.ultima_consulta) == referencia
+        watch.ultima_consulta_automatica_status == "FALHA"
+        and ultima_auto is not None
+        and _como_utc_aware(ultima_auto) == referencia
         and agora - referencia >= timedelta(minutes=45)
     )
 

@@ -38,11 +38,12 @@ name: VooFacil Worker (varredura periodica)
 #     ser descartado ~95% pelo GitHub, empilhava disparos atrasados que o
 #     concurrency entao cancelava, gerando a enxurrada de e-mail "Run failed:
 #     All jobs were cancelled" (cancelado != quebrado; era so barulho).
-#   - Com o modelo catch-up a frequencia so afeta LATENCIA (recuperacao em ~30
-#     min no pior caso), nunca a corretude, e nunca ha execucao em dobro.
+#   - O worker recupera horários pendentes no próximo disparo recebido.
+#     O GitHub pode atrasar ou descartar disparos, inclusive por várias horas.
 # O repo eh publico, entao minutos de Actions sao ilimitados (sem custo).
 on:
   schedule:
+    - cron: '5 12,22 * * *'    # reforço às 09:05 e 19:05 em Brasília
     - cron: '13 * * * *'        # poll horario em minuto quebrado
     - cron: '37 * * * *'        # segundo poll horario, distante do primeiro
   workflow_dispatch:            # botao "Run workflow" para disparo manual/teste

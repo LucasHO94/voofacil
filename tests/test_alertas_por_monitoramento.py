@@ -1,13 +1,17 @@
 from datetime import date, timedelta
 from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 
 from voofacil.alerts import dispatcher
+from voofacil.alerts.email import _html_email
+from voofacil.alerts.mensagem import montar_mensagem
 from voofacil.engine.confirmacao import confirmar_candidatos
 from voofacil.engine.queries import atualizar_watch, criar_watch_rota
 from voofacil.providers.serpapi_google import SerpApiProvider
+from voofacil.schemas import Candidato, PriceQuote
 from voofacil.worker import executar_varredura
 
 
@@ -95,6 +99,24 @@ def test_alerta_cota_os_quatro_e_so_envia_no_teto_ou_abaixo(session, monkeypatch
     assert "R$ 1.400,00" in mensagens[0].html
     assert "R$ 350,00" in mensagens[0].html
     assert mensagens[0].deep_link == "https://www.google.com/travel/flights"
+    if canal == "EMAIL":
+        assert 'href="https://www.google.com/travel/flights"' in _html_email(mensagens[0])
+
+
+def test_email_inclui_busca_da_rota_se_a_fonte_nao_retornar_link(session):
+    watch = _watch(session)
+    quote = PriceQuote(
+        origem=ORIGEM, destino=DESTINO, data_ida=IDA, data_volta=VOLTA,
+        preco=Decimal(350), preco_total=Decimal(1400), fonte="SERPAPI",
+    )
+    msg = montar_mensagem(Candidato(quote=quote, watch_id=watch.id, snapshot_id=1, gatilho="LIMITE"), watch)
+
+    assert msg.deep_link is not None
+    url = urlsplit(msg.deep_link)
+    assert url.scheme == "https" and url.hostname == "www.google.com"
+    busca, = parse_qs(url.query)["q"]
+    assert all(dado in busca for dado in (ORIGEM, DESTINO, f"{IDA:%d/%m/%Y}", f"{VOLTA:%d/%m/%Y}"))
+    assert "Ver oferta e opções de compra" in _html_email(msg)
 
 
 def test_edicao_valida_e_preserva_o_destinatario(session):

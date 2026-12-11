@@ -84,6 +84,20 @@ def test_executar_varredura_descarta_quote_que_nao_atende_criterios(session):
     assert resultado.snapshots_por_watch == {w.id: 1}
 
 
+def test_executar_varredura_identifica_cotacoes_manuais_e_automaticas(session):
+    watch = _watch(session)
+    provider = FakeProvider([_quote()])
+
+    executar_varredura(session, [provider])
+    assert watch.ultima_consulta_automatica is None
+
+    executar_varredura(session, [provider], automatica=True)
+    assert watch.ultima_consulta_automatica == watch.ultima_consulta
+    assert watch.ultima_consulta_automatica_status == "COTADO"
+    snapshots = session.query(PriceSnapshot).order_by(PriceSnapshot.id).all()
+    assert [snapshot.consulta_automatica for snapshot in snapshots] == [False, True]
+
+
 def test_executar_varredura_aplica_criterio_de_data_exata(session):
     w = _watch(session, tipo_data_ida="EXATA", data_ini=date(2026, 9, 15))
     provider = FakeProvider([
